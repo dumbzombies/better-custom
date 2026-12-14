@@ -1,6 +1,6 @@
-import * as CodingAgent from "@mariozechner/pi-coding-agent";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { CodingAgent } from "./host.ts";
 import type { ModelsConfig } from "./types.ts";
 
 // This extension keeps its own store instead of writing into pi's models.json:
@@ -16,30 +16,20 @@ export const STORE_AUTH_PATH = join(AGENT_DIR, "custom-providers-auth.json");
 export const PI_MODELS_PATH = join(AGENT_DIR, "models.json");
 export const PI_AUTH_PATH = join(AGENT_DIR, "auth.json");
 
-// Every custom provider id carries this prefix. It is the visible marker that
-// separates our providers from pi's built-ins in /model and /login, and it
-// makes an id collision with a built-in provider impossible. A dot rather than
-// a slash: pi parses model references as "provider/model" splitting at the
-// FIRST slash, so a slash inside a provider id cannot be referenced at all
-// (verified against pi's resolveModelReference).
-export const CUSTOM_PREFIX = "custom.";
-// Prefixes older versions wrote. Accepted on input and renamed in the store.
-const LEGACY_PREFIXES = ["custom-"];
+// A provider id is exactly the name the user typed, so /model shows and stores
+// the same string. A slash can never be part of it: pi parses model references
+// as "provider/model" at the FIRST slash (pi's resolveModelReference), so a
+// slash inside a provider id makes that provider unreferenceable.
+// Markers older versions added are stripped, so an existing "custom.foo" entry
+// keeps working as "foo" after the one-time rename in normalizeStoreIds.
+const LEGACY_PREFIXES = ["custom.", "custom-"];
 
-export function isCustomId(id: string): boolean {
-	return id.startsWith(CUSTOM_PREFIX);
-}
-
-// Normalize any user/legacy id into our namespace: "Ustc Relay" -> "custom.ustc-relay".
-// An id already carrying a known prefix (custom. or the legacy custom-) keeps
-// its marker stripped and re-added, so both spellings land on the same id.
-export function ensureCustomId(id: string): string {
+export function normalizeProviderId(id: string): string {
 	let trimmed = id.trim();
-	if (isCustomId(trimmed)) trimmed = trimmed.slice(CUSTOM_PREFIX.length);
 	for (const legacy of LEGACY_PREFIXES) {
-		if (trimmed.startsWith(legacy)) trimmed = trimmed.slice(legacy.length);
+		if (trimmed.startsWith(legacy)) { trimmed = trimmed.slice(legacy.length); break; }
 	}
-	return `${CUSTOM_PREFIX}${trimmed}`;
+	return trimmed;
 }
 
 function ensureConfigDir() {
@@ -118,25 +108,29 @@ export function renameProviderApiKey(oldId: string, newId: string) {
 	saveAuthFile(auth);
 }
 
-// Rename ids written with an older marker (custom-foo -> custom.foo) in both
-// files. Called once at load, before the first registration. Returns true when
-// anything changed.
-export function normalizeStoreIds(): boolean {
+// Strip the old "custom." / "custom-" markers from ids in both files. Called
+// once at load, before the first registration. Returns true when anything
+// changed. A rename that would collide with an existing entry is skipped and
+// reported by the caller, so no provider is ever silently overwritten.
+export type StoreMigration = { changed: boolean; skipped: string[] };
+
+export function normalizeStoreIds(): StoreMigration {
 	let store: ModelsConfig;
 	try {
 		store = loadModelsConfig();
 	} catch {
-		return false;
+		return { changed: false, skipped: [] };
 	}
 	const providers = store.providers ?? {};
 	const renames: Array<[string, string]> = [];
+	const skipped: string[] = [];
 	for (const id of Object.keys(providers)) {
-		if (isCustomId(id)) continue;
-		const renamed = ensureCustomId(id);
-		if (renamed === id || providers[renamed]) continue;
+		const renamed = normalizeProviderId(id);
+		if (renamed === id) continue;
+		if (providers[renamed]) { skipped.push(id); continue; }
 		renames.push([id, renamed]);
 	}
-	if (renames.length === 0) return false;
+	if (renames.length === 0) return { changed: false, skipped };
 
 	const rebuilt: Record<string, any> = {};
 	for (const [id, provider] of Object.entries(providers)) {
@@ -160,7 +154,7 @@ export function normalizeStoreIds(): boolean {
 		// Keys stay under the old id; the provider still registers, pi just
 		// reports the missing credential and the user can re-enter it.
 	}
-	return true;
+	return { changed: true, skipped };
 }
 
 // Move inline apiKeys into our auth file and strip them from the provider, so
@@ -270,7 +264,7 @@ export function importLegacyProviders(ids: string[]): { imported: string[]; skip
 
 	for (const entry of legacy) {
 		if (!wanted.has(entry.id)) continue;
-		const newId = ensureCustomId(entry.id);
+		const newId = normalizeProviderId(entry.id);
 		if (store.providers[newId]) {
 			skipped.push(entry.id);
 			continue;

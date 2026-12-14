@@ -1,26 +1,27 @@
-import { Key } from "@mariozechner/pi-tui";
+import { Key } from "../../vendor/pi-tui/index.ts";
 import { chatModelCandidates, fetchModelMetadata, probeDeveloperRole } from "model-probe";
 import { apiKeyFromProvider, describeApiKey, parseApiKeyInput, resolveApiKeyForProbe, serializeApiKey } from "../api-key.ts";
-import { ensureCustomId, loadModelsConfig, STORE_PATH, renameProviderApiKey, saveModelsConfig, saveProviderApiKey } from "../config.ts";
+import { loadModelsConfig, normalizeProviderId, STORE_PATH, renameProviderApiKey, saveModelsConfig, saveProviderApiKey } from "../config.ts";
 import { describeInfo, describeStoredModel, formatCost, formatTokens } from "../format.ts";
 import { applyModelMetadata, applyReasoning, buildModelEntry, findModel, modelIdOf, modelMetadataChanges, readCeilingString, readModelOptions } from "../model-entry.ts";
 import { managedProvider, renameManaged, suppressModels } from "../modelsdev-sync.ts";
 import type { CommandContext, DetailSection, ModelProbeInfo, ModelsConfig, ProviderApi } from "../types.ts";
 import { pickMany, selectOne } from "../ui/select.ts";
+import type { ModelCheck } from "../model-check.ts";
 import { panelConfirm, panelInput } from "../ui/panel.ts";
 import { applyModelEdits, editedModelOptions, editorDefaults, editPriceValue, markModelEdits, mergedCost, priceValidation, PRICE_KEYS, probeDetails, storedDetails, type ModelEdits } from "../ui/metadata.ts";
 import { reviewChanges, type ReviewItem } from "../ui/review.ts";
-import { showWorkbench, workbenchState } from "../ui/workbench.ts";
+import { checkReviewItems } from "./check.ts";
+import { showWorkbench, workbenchState, type WorkbenchAction } from "../ui/workbench.ts";
 import { parseTokenInput, promptManualModels } from "../ui/prompts.ts";
 import { REASONING_LEVELS, type ReasoningCeiling } from "../types.ts";
 import { normalizeEndpoint, slugify } from "../url.ts";
 import {
 	addModelEntriesToProvider,
-	describeProvider,
+	deleteProviderFlow,
 	mutateProvider,
 	providerModelItems,
 	providerStyleOf,
-	removeProvider,
 } from "./shared.ts";
 
 // Common metadata edits stay in the inspector and update drafts synchronously.
@@ -114,14 +115,14 @@ export async function editSingleProvider(ctx: CommandContext, providerId: string
 				row.description = describeStoredModel(draft.value);
 				row.tag = drafts.has(row.value) ? "*" : undefined;
 			},
-			actions: () => [
-				...(drafts.size ? [{ id: "save", label: "Save", key: Key.ctrl("s"), disabled: !!draftError() }, { id: "discard", label: "Discard" }] : []),
-				{ id: "add", label: "Add", key: Key.ctrl("n") },
-				{ id: "probe", label: "Discover", key: Key.ctrl("r") },
-				{ id: "refresh", label: "Refresh", key: Key.ctrl("u"), disabled: !rows.length },
-				{ id: "override", label: "Overrides", key: Key.ctrl("o"), disabled: !rows.length },
-				{ id: "settings", label: "Settings", key: Key.ctrl("e") },
-				{ id: "remove", label: "Remove", key: Key.ctrl("d"), disabled: !rows.length },
+			actions: (): WorkbenchAction[] => [
+				...(drafts.size ? [{ id: "save", label: "Save", key: "s", disabled: !!draftError() }, { id: "discard", label: "Discard" }] : []) as WorkbenchAction[],
+				{ id: "add", label: "Add", key: "a" },
+				{ id: "probe", label: "Discover", key: "d" },
+				{ id: "refresh", label: "Refresh", key: "f", disabled: !rows.length },
+				{ id: "override", label: "Overrides", key: "o", disabled: !rows.length },
+				{ id: "settings", label: "Settings", key: "e" },
+				{ id: "remove", label: "Remove", key: "x", disabled: !rows.length },
 			],
 			empty: "No models. Choose Add or Discover.",
 		});
@@ -215,9 +216,21 @@ export function editProviderConnection(providerId: string, field: string, value:
 // Connection settings are a field inspector, not interleaved with model tasks.
 async function providerSettings(ctx: CommandContext, providerId: string): Promise<string | null> {
 	const state = workbenchState(providerId);
-	const defaults = loadModelsConfig().providers?.[providerId];
+	let defaults: any;
+	try {
+		defaults = loadModelsConfig().providers?.[providerId];
+	} catch (error) {
+		ctx.ui.notify(`Could not read ${STORE_PATH}: ${error instanceof Error ? error.message : String(error)}`, "error");
+		return null;
+	}
 	while (true) {
-		const provider = loadModelsConfig().providers?.[providerId];
+		let provider: any;
+		try {
+			provider = loadModelsConfig().providers?.[providerId];
+		} catch (error) {
+			ctx.ui.notify(`Could not read ${STORE_PATH}: ${error instanceof Error ? error.message : String(error)}`, "error");
+			return null;
+		}
 		if (!provider) return null;
 		const managed = managedProvider(providerId);
 		const choice = await showWorkbench(ctx, {
@@ -237,8 +250,8 @@ async function providerSettings(ctx: CommandContext, providerId: string): Promis
 		if (!choice || choice.action === "back") return providerId;
 		if (choice.action === "detect-role") await changeDeveloperRole(ctx, providerId, true);
 		else if (choice.action === "rename") { const renamed = await renameProvider(ctx, providerId); if (renamed) providerId = renamed; }
-		else if (choice.action === "delete" && await panelConfirm(ctx,"Delete provider?", describeProvider(providerId, provider))) {
-			if (await removeProvider(ctx, providerId)) return null;
+		else if (choice.action === "delete") {
+			if (await deleteProviderFlow(ctx, providerId)) return null;
 		}
 	}
 }
@@ -386,7 +399,7 @@ async function changeProviderEndpoint(ctx: CommandContext, providerId: string) {
 // position in the file. Returns the new id on success, or null if cancelled,
 // unchanged, or rejected. Only touches the models config — a currently-selected model
 // pinned to the old provider id must be reselected via /model afterwards.
-async function renameProvider(ctx: CommandContext, providerId: string): Promise<string | null> {
+export async function renameProvider(ctx: CommandContext, providerId: string): Promise<string | null> {
 	let config: ModelsConfig;
 	try {
 		config = loadModelsConfig();
@@ -402,11 +415,14 @@ async function renameProvider(ctx: CommandContext, providerId: string): Promise<
 
 	const input = await panelInput(ctx,"Rename provider", `current: ${providerId}`);
 	if (input === undefined) return null;
-	// Slugify so names stay consistent with the Add flow.
-	// Every id lives in our own namespace, so a rename can never collide with a
-	// built-in provider. Typing "foo", "custom.foo" or "custom-foo" all land on "custom.foo".
-	let newId = ensureCustomId(slugify(input.trim()));
-	if (!newId || newId === providerId) return null;
+	// Slugify so names stay consistent with the Add flow. An old "custom." or
+	// "custom-" marker is dropped, so pasting an existing id renames in place.
+	let newId = normalizeProviderId(slugify(input.trim()));
+	if (!newId) {
+		ctx.ui.notify("Cannot rename: the id needs at least one ASCII letter or digit.", "warning");
+		return null;
+	}
+	if (newId === providerId) return null;
 
 	if (config.providers[newId]) {
 		ctx.ui.notify(`Provider "${newId}" already exists. Choose a different name.`, "warning");
@@ -513,7 +529,7 @@ async function editModelOverride(ctx: CommandContext, model: any) {
 				{ label: "API", value: next.api || "Use provider API", action: "api" },
 				{ label: "Headers", value: next.headers ? Object.keys(next.headers).join(", ") : "None", action: "headers" },
 			] }] }],
-			actions: [{ id: "apply", label: "Use these overrides", key: Key.ctrl("s") }, { id: "cancel", label: "Cancel" }],
+			actions: [{ id: "apply", label: "Use these overrides", key: "s" }, { id: "cancel", label: "Cancel" }],
 		});
 		if (!event || event.action === "cancel") return;
 		if (event.action === "apply") {
@@ -656,7 +672,16 @@ async function reprobeProvider(ctx: CommandContext, providerId: string) {
 		items.push({ value: id, label: id, kind: "same", operations: ["keep", "remove"], initial: "keep", info: infoById.get(id), current: stored, description: storedModelSummary(stored) || "No changes", details: storedDetails(stored, provider) });
 	}
 
-	const picked = await reviewChanges(ctx, `Discover / ${providerId}`, items);
+	// Live check cache: Discover can rebuild `items` between passes, and a
+	// model that already answered should not be re-billed just to keep its tag.
+	const checks = new Map<string, ModelCheck>();
+	const picked = await reviewChanges(ctx, `Discover / ${providerId}`, items, {
+		actions: [{ id: "check", label: "Check models", key: "c" }],
+		onAction: async (action, state) => {
+			if (action !== "check") return;
+			await checkReviewItems(ctx, { baseUrl, api, apiKey: resolveApiKeyForProbe(apiKey.mode, apiKey.value) }, items, state, checks);
+		},
+	});
 	if (picked === null) return;
 
 	const addIds: string[] = [];

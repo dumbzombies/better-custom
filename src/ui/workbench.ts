@@ -1,4 +1,4 @@
-import { Input, Key, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi, type KeyId } from "@mariozechner/pi-tui";
+import { Input, Key, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi, type KeyId } from "../../vendor/pi-tui/index.ts";
 import type { CommandContext, DetailField, SelectItem } from "../types.ts";
 import { panelHeight } from "./panel.ts";
 
@@ -60,6 +60,9 @@ export async function showWorkbench(ctx: CommandContext, options: Options): Prom
 		let renderedFields: Array<{ field: DetailField; line: number }> = [];
 		let ensureFieldVisible = true;
 		let detailScrollMax = 0;
+		// Plain letters are action shortcuts now, so typing only filters after
+		// "/" — otherwise "r" would rename instead of searching for "r".
+		let filtering = false;
 		let actionPositions: Array<{ index: number; row: number; column: number }> = [];
 		let editing: Editing | undefined;
 		const visible = () => {
@@ -183,7 +186,7 @@ export async function showWorkbench(ctx: CommandContext, options: Options): Prom
 				if (options.subtitle) add(muted(uiText(options.subtitle)));
 				for (const line of warningLines) add(line);
 
-				const listLines = [muted(state.query ? `Filter: ${uiText(state.query)}  (${rows.length}/${options.items.length})` : `${options.items.length} items · type to filter`)];
+				const listLines = [muted(state.query ? `Filter: ${uiText(state.query)}${filtering ? "▏" : ""}  (${rows.length}/${options.items.length})` : `${options.items.length} items · / filter`)];
 				const rowHeight = listRowHeight;
 				pageSize = Math.max(1, Math.floor((bodyHeight - 1) / rowHeight));
 				const start = Math.max(0, Math.min(index - Math.floor(pageSize / 2), rows.length - pageSize));
@@ -245,13 +248,17 @@ export async function showWorkbench(ctx: CommandContext, options: Options): Prom
 
 				for (const line of actionLines) add(line);
 				const actionKey = actions[state.action]?.key;
-				const keyHint = actionKey ? ` · ${String(actionKey).replace(/^ctrl\+/, "Ctrl+")}` : "";
+				// A plain letter reads as text unless it is quoted, so keep the
+				// brackets: "r" is the key, "Ctrl+R" would be a different one.
+				const keyHint = actionKey ? ` · key "${String(actionKey)}"` : "";
 				const field = fields()[state.detail];
+				const filterHint = `filter: ${state.query || "type"} · Enter keep · Esc done`;
 				const hint = editing ? (editing.field.editor!.kind === "choice" ? "Space/←→ choose · Enter confirm · Esc cancel" : editing.replace ? "Type to replace · Enter use · Esc cancel" : "Enter use · Esc cancel")
+					: filtering ? filterHint
 					: state.focus === "actions" ? `←→ / ↑↓ move · Enter run · Esc return${keyHint}`
-					: options.onToggle ? (state.focus === "details" ? "Space toggle · Enter edit/confirm · ← list · Esc back" : "Space toggle · Enter confirm · → details · Ctrl+A all")
+					: options.onToggle ? (state.focus === "details" ? "Space toggle · Enter edit/confirm · ← list · Esc back" : "Space toggle · Enter confirm · → details · / filter · Ctrl+A all")
 					: state.focus === "details" ? `↑↓ ${field?.action ? "fields · Enter edit" : "scroll"} · Ctrl+K actions · Esc back`
-					: options.enterHint?.() ?? (options.compact ? "↑↓ move · Enter choose · Esc back" : `↑↓ move · Enter ${options.inspectOnEnter ? "details" : "open"} · Ctrl+K actions · Esc back`);
+					: options.enterHint?.() ?? (options.compact ? "↑↓ move · Enter choose · / filter · Esc back" : `↑↓ move · Enter ${options.inspectOnEnter ? "details" : "open"} · / filter · Esc back`);
 				add(muted(pending ? "Resolving metadata…" : hint));
 				add(border);
 				return lines;
@@ -285,16 +292,20 @@ export async function showWorkbench(ctx: CommandContext, options: Options): Prom
 				if (matchesKey(data, Key.ctrl("c"))) return done(null);
 				if (matchesKey(data, Key.escape)) {
 					if (state.focus === "actions") { leaveActions(); return; }
+					if (filtering) { filtering = false; refresh(); return; }
 					if (!options.form && state.focus !== "list") state.focus = "list";
 					else if (state.query) state.query = "";
 					else { done(null); return; }
 					refresh(); return;
 				}
+				if (data === "/" && !options.form && !filtering) { filtering = true; refresh(); return; }
 				if (matchesKey(data, Key.ctrl("k"))) { enterActions(); return; }
-				for (const action of getActions()) if (action.key && matchesKey(data, action.key)) { runAction(action); return; }
+				// While filtering, letters are text, never shortcuts.
+				if (!filtering) for (const action of getActions()) if (action.key && matchesKey(data, action.key)) { runAction(action); return; }
 				if (matchesKey(data, Key.tab)) return cycleFocus();
 				if (matchesKey(data, Key.shift("tab"))) return cycleFocus(-1);
 				if (options.onAll && matchesKey(data, Key.ctrl("a"))) { options.onAll(visible()); refresh(); return; }
+				if (matchesKey(data, Key.enter) && filtering) { filtering = false; refresh(); return; }
 				if (matchesKey(data, Key.enter)) {
 					if (state.focus === "actions") runAction(getActions()[state.action]);
 					else if (state.focus === "details") {
@@ -354,11 +365,13 @@ export async function showWorkbench(ctx: CommandContext, options: Options): Prom
 					}
 					refresh(); return;
 				}
-				if (data === " " && options.onToggle && state.focus !== "actions") { const row = current(); if (row) options.onToggle(row); refresh(); return; }
+				if (data === " " && !filtering && options.onToggle && state.focus !== "actions") { const row = current(); if (row) options.onToggle(row); refresh(); return; }
 				if (options.form || state.focus !== "list") return;
 				if (matchesKey(data, Key.backspace) || data === "\u007f" || data === "\b") {
+					if (!filtering && !state.query) return;
 					state.query = [...state.query].slice(0, -1).join(""); setCurrent(visible()[0]); refresh(); return;
 				}
+				if (!filtering) return;
 				const text = data.replace(/\x1b\[20[01]~/g, "");
 				if (text && /^[^\x00-\x1f\x7f-\x9f]+$/u.test(text)) { state.query += text; setCurrent(visible()[0]); refresh(); }
 			},

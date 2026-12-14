@@ -1,4 +1,4 @@
-import { Input, Key, matchesKey, truncateToWidth, wrapTextWithAnsi } from "@mariozechner/pi-tui";
+import { Input, Key, matchesKey, truncateToWidth, wrapTextWithAnsi } from "../../vendor/pi-tui/index.ts";
 import type { CommandContext } from "../types.ts";
 
 // All pages use the same editor-slot drawer, sized by the terminal, not by

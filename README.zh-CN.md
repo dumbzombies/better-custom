@@ -2,39 +2,45 @@
 
 [English](README.md)
 
-在 [pi](https://pi.dev) 里添加、编辑、删除自定义 LLM provider,不用手改配置
-文件。一个命令 `/custom-provider` 就能管好 provider 列表、模型列表,以及 pi
+在 omp(oh-my-pi)里添加、编辑、删除自定义 LLM provider,不用手改配置
+文件。一个命令 `/custom-provider` 就能管好 provider 列表、模型列表,以及 omp
 需要知道的每个模型信息(上下文窗口、输出上限、图像输入、reasoning、价格)。
 
 ## 安装
 
 ```bash
-pi install npm:better-custom-provider                          # 从 npm
-pi install https://github.com/real-wudaoshi/better-custom      # 从 GitHub
-pi install /path/to/better-custom                              # 本地目录
+omp plugin install npm:better-custom-provider                       # 从 npm
+omp plugin install https://github.com/real-wudaoshi/better-custom   # 从 GitHub
+omp plugin link /path/to/better-custom                              # 本地目录
 ```
 
-建议用 `pi install` 而不是把目录拷进 `~/.pi/agent/extensions/`——它会顺带
-`npm install` 运行时依赖。
+建议用 `omp plugin install` 而不是把目录拷进 `~/.omp/agent/extensions/`——它会
+顺带 `npm install` 运行时依赖。`omp plugin link` 则直接注册本地目录。
 
-> **2.0 起存储独立**:自定义 provider 不再写进 pi 的 `models.json`,而是存在
-> 扩展自己的文件里,加载时通过 `pi.registerProvider()` 注入 pi。老版本写在
+同一个包在 **pi**、**pi-bolt**、**omp** 下都能加载。三者把 agent API 暴露在
+不同 scope 上(`@earendil-works/pi-coding-agent`、`@oh-my-pi/pi-coding-agent`、
+`@mariozechner/pi-coding-agent`),所以 `src/host.ts` 按顺序尝试,取第一个能加载
+的。数据随后落在该 host 自己的 agent 目录(pi 和 pi-bolt 是 `~/.pi/agent/`,
+omp 是 `~/.omp/agent/`);要共用同一份数据,设置 `PI_CODING_AGENT_DIR`。
+
+> **2.0 起存储独立**:自定义 provider 不再写进 `models.json`,而是存在扩展自己
+> 的文件里,加载时通过 `pi.registerProvider()` 注入 omp。老版本 pi 写在
 > `models.json` 里的条目,可以在 `/custom-provider` 菜单里一次性搬过来。
 
 ## 快速上手
 
-在 pi 里运行 `/custom-provider`。先浏览 provider，选中后直接进入**模型工作区**，
+在 omp 里运行 `/custom-provider`。先浏览 provider，选中后直接进入**模型工作区**，
 不再先挑“编辑 / 删除 / 重新探测”等菜单。宽终端左侧是可搜索的列表，右侧是
-结构化详情；窄终端在列表和详情之间切换。所有页面都从 Pi 输入区向上展开，
+结构化详情；窄终端在列表和详情之间切换。所有页面都从 omp 输入区向上展开，
 全宽贴底，不再居中悬浮。列表、设置、输入框、确认框在同一终端尺寸下保持同样的
 高度，空间允许时至少 20 行，小终端自动缩小；切换页面时下沿不变。
 
 ### 添加 provider
 
-选 **+ Add provider**（或 `Ctrl+N`），然后选择：
+选 **+ Add provider**（按 `a` 也一样），然后选择：
 
 - **From models.dev catalog**：选站点后进入两步向导，模型列表来自目录，之后每次
-  会话启动继续同步。
+  omp 启动都会重新同步。
 - **Custom endpoint**：**1/2 Connection** 同屏编辑端点、协议、名称和 key；选
   **Next: add models** 进入 **2/2 Models**。模型页提供 **Discover / Add by ID / Back**，
   Space 勾选、右方向键编辑 metadata、Enter 创建 provider。**Back** 返回连接设置，
@@ -75,13 +81,22 @@ Esc 取消。模型工作区的草稿由 **Save / Ctrl+S** 保存，离开时可
 
 目录/探测结果选择和删除模型时使用复选框，规则统一：**Space 勾选**、
 **Ctrl+A 切换当前过滤出的可选项**、**Enter 确认**，右方向键查看和自定义详情；
-Ctrl+S 仍可作为确认快捷键。未勾选时不会提交，隐藏的已选项会显示数量。
+Ctrl+S 仍可作为确认快捷键。添加/探测的模型页还提供 **Select all**（`a`，再按一次取消）
+和 **Select free (cost 0)**（`f`）两个动作，分别把当前过滤出的全部可选模型与其中
+输入、输出价格均为 `0` 的模型加入勾选。未勾选时不会提交，隐藏的已选项会显示数量。
 
-直接快捷键：`Ctrl+N` 添加，`Ctrl+R` 探测，`Ctrl+U` 刷新 metadata，`Ctrl+O` 模型连接
-覆盖，`Ctrl+E` provider 设置，`Ctrl+D` 删除模型。provider 连接设置修改后立即保存。
-Remove 不预先勾选模型，Space 选择后 Enter 直接确认删除；删除整个 provider 仍另有确认。
+直接快捷键都是单个字母，只在列表获得焦点且不在过滤时生效：`a` 添加，`r` 重命名（provider 列表）/探测（模型列表），
+`c` 检查模型，`f` 刷新 metadata，`o` 模型连接覆盖，`e` provider 设置，`x` 删除模型
+（provider 工作区里 `d` 是探测）。provider 连接设置修改后立即保存。
+Remove 不预先勾选模型，Space 选择后 Enter 直接确认删除。删除整个 provider 用列表操作栏的
+**Remove provider**（provider 列表上按 `x`，不用先进某个 provider），或在 Settings 里选
+**Delete provider**；两者都会先弹出确认，显示端点与模型数量。
 
-**Refresh / Ctrl+U 全自动**：目录同步的 provider 沿用后台同步绑定的 models.dev 表；
+**Rename provider**（provider 列表上按 `r`，或 Settings → Rename）只改 id。输入的
+名字会被 slug 化，端点、API 类型、模型列表、已存 key 和 models.dev 镜像都跟着走。
+旧 id 上已经选中的模型需要在 `/model` 里重新选一次。
+
+**Refresh（`f`）全自动**：目录同步的 provider 沿用后台同步绑定的 models.dev 表；
 自定义端点自动结合网关 metadata 与端点 / 模型 ID 的目录匹配。可靠变更直接保存，
 不再选来源、选站点或额外确认。没有可靠数据的字段保留原值，不用猜测覆盖；
 只刷新当前模型，不增删模型，也保留未保存的草稿。
@@ -104,6 +119,13 @@ Enter 一次写入已勾选的变更，不再多跳一层审阅向导。右方�
 勾选该模型，原本 unchanged 的模型也能自定义；not returned 的模型保持只读和保留。
 探测不做删除，要删除时用操作栏里的 **Remove** 明确选择。
 
+**Check models（`c`）** 会对列表里的每个模型发一次真实聊天请求,令牌上限极小
+(`max_tokens: 1`;网关拒绝 `max_tokens` 时改用 `max_completion_tokens: 16` 重试)。
+每行保留自己的判定结果:能正常回答的模型会被勾选;返回 401/403(`no access`)、
+402(`insufficient credits`)、429(`rate limited`)、200 里带 error 信封,或者连不上
+的模型会被取消勾选并标出原因。之后 Enter/Apply 只保存通过检查的模型。provider
+向导的模型步骤和 Discover 都有这个动作,所以长目录可以先筛成真正可用的再写入。
+
 ## 会自动填好什么
 
 每个字段按可用的最佳来源解析,优先级从高到低:
@@ -119,18 +141,25 @@ Enter 一次写入已勾选的变更，不再多跳一层审阅向导。右方�
    `default`，不会装成实测值。
 
 价格来自网关、models.dev 或用户明确输入。归一化模型 ID 后匹配到的参考价格和
-推理档位会标上 `infer`、参考模型和目录站点。Pi 使用价格估算会话成本。目录标价
+推理档位会标上 `infer`、参考模型和目录站点。omp 使用价格估算会话成本。目录标价
 可能与网关实际计费不同，价格可手动修改。
 
 拒绝 OpenAI `developer` 角色的端点会被探测一次并写入
-`compat.supportsDeveloperRole: false`,pi 就会改发 `system` 而不是报错。
+`compat.supportsDeveloperRole: false`,omp 就会改发 `system` 而不是报错。
+
+## 密钥与 /login
+
+向导里保存的第一个 key 留在扩展自己的存储(`custom-providers-auth.json`)里。
+要给同一个 provider 池化多个 key,在 omp 里运行 `/login`,按显示名选中该
+provider,粘贴一个 key,重复即可逐个添加。omp 把它们存在自己的凭据库(agent.db)
+里,并原生轮换、负载均衡。
 
 ## provider 存在哪里
 
-扩展把 provider 存在 pi 的 agent 目录(`~/.pi/agent/`)下的**自己文件**里,
-从不写 pi 的 `models.json` / `auth.json`。加载时每个 provider 通过
-`pi.registerProvider()` 注入 pi,所以 `/model` 里看起来和内置 provider 一样,
-但存储是分开的。
+扩展把 provider 存在 omp 的 agent 目录(`~/.omp/agent/`)下的**自己文件**里,
+从不写 `models.json` / `auth.json`。加载时每个 provider 通过
+`pi.registerProvider()` 注入 omp,所以 `/model`、`/login` 里看起来和内置 provider
+一样,但存储是分开的。
 
 | 文件 | 内容 |
 | --- | --- |
@@ -138,13 +167,13 @@ Enter 一次写入已勾选的变更，不再多跳一层审阅向导。右方�
 | `custom-providers-auth.json` | 它们的 API key,以 provider id 为键。删除 provider 会删条目,重命名会迁移。 |
 | `custom-provider-sync.json` | 哪些 provider 在跟踪 models.dev、镜像拥有哪些模型 id、哪些被用户抑制。只是记账。 |
 
-自定义 provider 的 id 一律带 `custom.` 前缀(`ustc` 会存成 `custom.ustc`),
-所以在 `/model`、`/login` 里永远不会和内置 provider 冲突——这个前缀就是
-区分标记。引用模型时就写成 `custom.ustc/deepseek-v4-pro`。之所以用点号
-而不是斜杠:pi 解析 `provider/model` 时从**第一个**斜杠处切分,provider id
-里带斜杠会导致该模型无法被引用。
+provider id 就是你输入的名字本身,`/model`、`/login` 和模型引用都用同一个字符串
+(`foo/model`,不是 `custom.foo/model`)。id 里永远不能有斜杠:omp 解析
+`provider/model` 时从**第一个**斜杠处切分,id 带斜杠会导致该 provider 无法被引用。
+旧版本加过 `custom.` / `custom-` 标记的 id 会在加载时一次性改名;如果去掉前缀后的
+名字已经存在,旧条目保持原样,并给出警告指明它。
 
-从 models.dev 目录添加的 provider 会持续镜像该目录:每次会话启动时
+从 models.dev 目录添加的 provider 会持续镜像该目录:每次 omp 启动时
 (后台进行,不阻塞启动)添加目录里新发布的模型、刷新元数据和价格、移除
 目录已下架的模型。你没勾选或后来删掉的模型不会被加回来,手动添加的模型
 也不受影响。想让它变回普通静态 provider,把 `custom-provider-sync.json`
@@ -157,7 +186,7 @@ Enter 一次写入已勾选的变更，不再多跳一层审阅向导。右方�
 选中要搬的,它们(连同 key)会以 `custom-` 名字进扩展自己的存储,并从 pi
 的文件里移除。没选中的条目保持原样。
 
-`models-store.json` 是 pi 给内置 provider 用的缓存,自定义模型不该放在那里,
+`models-store.json` 是 omp 给内置 provider 用的缓存,自定义模型不该放在那里,
 本扩展也不会写它。
 
 ## 注意事项
@@ -170,7 +199,7 @@ Enter 一次写入已勾选的变更，不再多跳一层审阅向导。右方�
 
 ## 开发
 
-纯 TypeScript,由 pi 直接加载,无需构建。探测逻辑在独立的
+纯 TypeScript,由 omp 直接加载,无需构建。探测逻辑在独立的
 [model-probe](https://github.com/real-wudaoshi/model-probe) 包里。
 
 ```bash

@@ -1,75 +1,80 @@
 {
-  "name": "better-custom-provider",
-  "version": "2.2.0",
-  "description": "Custom provider wizard for pi: add, probe, edit and sync custom LLM providers in its own store",
-  "type": "module",
-  "keywords": [
-    "pi-package",
-    "pi",
-    "pi-extension",
-    "pi-coding-agent",
-    "oh-my-pi",
-    "omp",
-    "omp-extension",
-    "better-custom",
-    "custom-provider",
-    "llm-provider",
-    "ai-provider",
-    "provider-manager",
-    "custom-model",
-    "local-provider",
-    "local-llm",
-    "self-hosted-llm",
-    "openai-compatible",
-    "anthropic-compatible",
-    "ollama-compatible",
-    "openai",
-    "anthropic",
-    "ollama",
-    "llm",
-    "ai"
-  ],
-  "license": "MIT",
-  "engines": {
-    "node": ">=22"
-  },
-  "files": [
-    "index.ts",
-    "src",
-    "README.md",
-    "README.zh-CN.md",
-    "LICENSE"
-  ],
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/real-wudaoshi/better-custom.git"
-  },
-  "homepage": "https://github.com/real-wudaoshi/better-custom#readme",
-  "bugs": {
-    "url": "https://github.com/real-wudaoshi/better-custom/issues"
-  },
-  "pi": {
-    "extensions": [
-      "./index.ts"
-    ]
-  },
-  "dependencies": {
-    "model-probe": "^0.8.2"
-  },
-  "peerDependencies": {
-    "@mariozechner/pi-coding-agent": "*",
-    "@mariozechner/pi-tui": "*"
-  },
-  "peerDependenciesMeta": {
-    "@mariozechner/pi-coding-agent": {
-      "optional": true
-    },
-    "@mariozechner/pi-tui": {
-      "optional": true
-    }
-  },
-  "scripts": {
-    "build": "echo 'No build step required'",
-    "check": "node --check index.ts && node --check src/types.ts && node --check src/config.ts && node --check src/registration.ts && node --check src/url.ts && node --check src/format.ts && node --check src/api-key.ts && node --check src/model-entry.ts && node --check src/modelsdev-sync.ts && node --check src/ui/panel.ts && node --check src/ui/workbench.ts && node --check src/ui/metadata.ts && node --check src/ui/review.ts && node --check src/ui/select.ts && node --check src/ui/prompts.ts && node --check src/flows/shared.ts && node --check src/flows/add.ts && node --check src/flows/edit.ts && node --check src/flows/migrate.ts"
-  }
+	"name": "better-custom-provider",
+	"version": "3.0.1",
+	"description": "Custom provider wizard for omp: add, probe, edit and sync custom LLM providers, with native /login key pooling",
+	"type": "module",
+	"keywords": [
+		"pi-package",
+		"pi",
+		"pi-extension",
+		"pi-coding-agent",
+		"oh-my-pi",
+		"omp",
+		"omp-extension",
+		"better-custom",
+		"custom-provider",
+		"llm-provider",
+		"ai-provider",
+		"provider-manager",
+		"custom-model",
+		"local-provider",
+		"local-llm",
+		"self-hosted-llm",
+		"openai-compatible",
+		"anthropic-compatible",
+		"ollama-compatible",
+		"openai",
+		"anthropic",
+		"ollama",
+		"llm",
+		"ai"
+	],
+	"license": "MIT",
+	"engines": {
+		"node": ">=22"
+	},
+	"files": [
+		"index.ts",
+		"src",
+		"vendor",
+		"README.md",
+		"README.zh-CN.md",
+		"LICENSE"
+	],
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/real-wudaoshi/better-custom.git"
+	},
+	"homepage": "https://github.com/real-wudaoshi/better-custom#readme",
+	"bugs": {
+		"url": "https://github.com/real-wudaoshi/better-custom/issues"
+	},
+	"pi": {
+		"extensions": [
+			"./index.ts"
+		]
+	},
+	"dependencies": {
+		"model-probe": "^0.8.2"
+	},
+	"peerDependencies": {
+		"@earendil-works/pi-coding-agent": "*",
+		"@oh-my-pi/pi-coding-agent": "*",
+		"@mariozechner/pi-coding-agent": "*"
+	},
+	"peerDependenciesMeta": {
+		"@earendil-works/pi-coding-agent": {
+			"optional": true
+		},
+		"@oh-my-pi/pi-coding-agent": {
+			"optional": true
+		},
+		"@mariozechner/pi-coding-agent": {
+			"optional": true
+		}
+	},
+	"scripts": {
+		"build": "echo 'No build step required'",
+		"check": "node --check index.ts && node --check src/types.ts && node --check src/host.ts && node --check src/host/earendil.ts && node --check src/host/ohmy.ts && node --check src/host/mariozechner.ts && node --check src/config.ts && node --check src/registration.ts && node --check src/url.ts && node --check src/format.ts && node --check src/api-key.ts && node --check src/model-entry.ts && node --check src/modelsdev-sync.ts && node --check src/ui/panel.ts && node --check src/ui/workbench.ts && node --check src/ui/metadata.ts && node --check src/ui/review.ts && node --check src/ui/select.ts && node --check src/ui/prompts.ts && node --check src/flows/shared.ts && node --check src/flows/add.ts && node --check src/flows/edit.ts && node --check src/flows/migrate.ts && node --check vendor/pi-tui/index.ts && node --check vendor/pi-tui/types.ts && node --check vendor/pi-tui/input.ts && node --check vendor/pi-tui/keys.ts && node --check vendor/pi-tui/utils.ts && node --check vendor/pi-tui/keybindings.ts && node --check vendor/pi-tui/kill-ring.ts && node --check vendor/pi-tui/undo-stack.ts && node --check vendor/pi-tui/word-navigation.ts && node --check vendor/pi-tui/cursor-marker.ts && node --check vendor/pi-tui/width/index.ts && node --check vendor/pi-tui/width/lookup.ts && node --check vendor/pi-tui/width/lookup-data.ts && node --check vendor/pi-tui/width/utilities.ts"
+	}
 }

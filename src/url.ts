@@ -16,7 +16,7 @@ export function slugify(value: string): string {
 export function suggestProviderId(endpoint: string): string {
 	const url = new URL(normalizeBaseUrl(endpoint));
 	const host = url.hostname.replace(/^www\./, "").replace(/^api\./, "");
-	// Bare slug — the "custom." marker is added centrally by ensureCustomId.
+	// Bare slug; the provider id is stored exactly as this, no marker is added.
 	return slugify(`${host}${url.port ? `-${url.port}` : ""}`) || "provider";
 }
 

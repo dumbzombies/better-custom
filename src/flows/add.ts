@@ -1,9 +1,10 @@
-import { Key } from "@mariozechner/pi-tui";
+import { Key } from "../../vendor/pi-tui/index.ts";
 import {
 	chatModelCandidates, fetchModelMetadata, fetchModelsDevProviders, probeDeveloperRole,
 	type ModelsDevProvider, type MetadataContext,
 } from "model-probe";
 import { resolveApiKeyForProbe } from "../api-key.ts";
+import type { ModelCheck } from "../model-check.ts";
 import { loadModelsConfig, STORE_PATH } from "../config.ts";
 import { summarizeOrigins } from "../format.ts";
 import { buildProviderConfig } from "../model-entry.ts";
@@ -14,6 +15,7 @@ import { promptManualModels, promptProviderConnection, type ProviderConnection }
 import { editedModelOptions, editorDefaults } from "../ui/metadata.ts";
 import { reviewChanges, reviewState, type ReviewItem } from "../ui/review.ts";
 import { markManaged } from "../modelsdev-sync.ts";
+import { checkReviewItems } from "./check.ts";
 import { findProvidersByEndpoint, persistApiKey, persistProvider } from "./shared.ts";
 
 async function pickCatalogProvider(ctx: CommandContext): Promise<ModelsDevProvider | null> {
@@ -44,6 +46,8 @@ async function runProviderWizard(ctx: CommandContext, catalogProvider?: ModelsDe
 	let baseUrl = "", context: MetadataContext | undefined;
 	let catalogIds: string[] = [];
 	let infos = new Map<string, ModelProbeInfo>();
+	// Live check results survive the item list being rebuilt each pass.
+	const checks = new Map<string, ModelCheck>();
 	const manualIds = new Set<string>();
 	const modelState = reviewState();
 	const metadataOptions = () => ({
@@ -87,14 +91,25 @@ async function runProviderWizard(ctx: CommandContext, catalogProvider?: ModelsDe
 			}
 			stage = "models";
 		}
-		const items: ReviewItem[] = [...infos].map(([id, info]) => ({ value: id, label: id, info, kind: "new", operations: ["skip", "add"], initial: "skip" }));
+		const items: ReviewItem[] = [...infos].map(([id, info]) => ({ value: id, label: id, info, kind: "new", operations: ["skip", "add"], initial: "skip", check: checks.get(id) }));
+		const checkTarget = () => ({
+			baseUrl: baseUrl || connection!.endpoint.normalized,
+			api: connection!.api,
+			apiKey: resolveApiKeyForProbe(connection!.apiKey.mode, connection!.apiKey.value),
+		});
 		const result = await reviewChanges(ctx, "Add provider · 2/2 Models", items, {
 			state: modelState, applyLabel: "Create provider", subtitle: issue,
 			actions: [
-				{ id: "discover", label: catalogProvider ? "Reload catalog" : "Discover", key: Key.ctrl("r") },
-				{ id: "manual", label: "Add by ID", key: Key.ctrl("n") },
-				{ id: "back", label: "Back", key: Key.ctrl("b") },
+				{ id: "check", label: "Check models", key: "c" },
+				{ id: "discover", label: catalogProvider ? "Reload catalog" : "Discover", key: "d" },
+				{ id: "manual", label: "Add by ID", key: "n" },
+				{ id: "back", label: "Back", key: "b" },
 			],
+			exitActions: ["back", "discover", "manual"],
+			onAction: async (action, state) => {
+				if (action !== "check") return;
+				await checkReviewItems(ctx, checkTarget(), items, state, checks);
+			},
 		});
 		if (!result || result.action === "back") { stage = "connection"; continue; }
 		if (result.action === "discover") { await discover(); continue; }

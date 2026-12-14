@@ -1,0 +1,87 @@
+# Memory — better-custom
+
+## 2026-12-11 — Tech stack
+- TypeScript pi extension (`pi install npm:better-custom-provider`), package `better-custom-provider` v2.2.0.
+- Deps: `@mariozechner/pi-coding-agent`, `@mariozechner/pi-tui`, `model-probe ^0.8.2`.
+- Entry: `index.ts` (~83 lines); `src/` split into config/model-entry/modelsdev-sync/presets/registration/api-key/format/types/url + `ui/` (workbench, panel, prompts, review, select, metadata) + `flows/` (add, edit, migrate, shared).
+
+## 2026-12-11 — Architecture
+- Custom providers stored in extension's own files since 2.0, NOT pi's `models.json`; injected via `pi.registerProvider()` at load time. Migration from old models.json available in `/custom-provider` menu (`src/flows/migrate.ts`).
+- Command `/custom-provider` opens provider workbench: model list + inspector, full-width bottom drawer in pi's input area. Two-step wizard for add (connection, then models). Keys support `$ENV_VAR` and `!command`.
+- `src/flows/edit.ts` largest file (768 lines); `src/ui/workbench.ts` (367) and `src/model-entry.ts` (330) next.
+- Model list from models.dev catalog, synced at session start (`src/modelsdev-sync.ts`); probed ids passed to models.dev tier via `model-probe`.
+- Provider id prefix is `custom.` (dot, not dash) — commit ddc77a6.
+- UI conventions: shared height ≥20 lines shrinking on small terminals, lower edge fixed across page switches, nothing saved until model step confirmed.
+
+## 2026-12-11 — Gotchas
+- 2.x storage separate from pi's `models.json`; entries an older version wrote there need one-step migration from the menu.
+
+## 2026-12-11 — Provider display name
+- `custom.` stays in the store, auth file and `registerProvider()` id; it is what prevents collisions with built-ins and what makes `custom.ustc/model` referenceable.
+- Never print a raw provider id in UI text. Call `displayId()` from `src/config.ts` for labels, titles, notices and the registration `name`/`oauth.name`. Search text deliberately holds both spellings.
+- `provider.name` in the store is unset by every flow, so the registered display name is always `displayId(providerId)` — changing rename/adjust logic must keep that fallback.
+
+## 2026-12-11 — Deleting a provider
+- Always delete through `deleteProviderFlow()` (`src/flows/shared.ts`): it confirms with `describeProvider` (endpoint + model count) and then calls `removeProvider`, which drops the store entry, the key in `custom-providers-auth.json`, and the models.dev mirror.
+- Two entry points exist on purpose: the `Remove provider` action on the top-level provider list (`Ctrl+D`, works without entering a provider), and Settings → Delete provider. `Ctrl+D` inside a provider is Remove *models*, not the provider.
+- `describeProvider`/`describeProviderInline` still take `any` providers — the store is `Record<string, any>` by contract. New code should prefer `Record<string, unknown>` at its own boundary.
+- Install is a symlink: `omp plugin install ~/projects/better-custom` relinks `~/.omp/plugins/node_modules/better-custom-provider`; edits are live, no reinstall needed for code changes alone.
+
+## 2026-12-11 — Provider ids are unprefixed (supersedes the displayId entry)
+- The id is exactly what the user typed. It is stored, registered and referenced unchanged, so there is no display-vs-storage split any more; `displayId`, `ensureCustomId`, `isCustomId` and `CUSTOM_PREFIX` are removed. `normalizeProviderId()` strips the old `custom.` / `custom-` markers.
+- Collision safety now comes from uniqueness checks in the prompt/rename paths, not from a namespace. Two consequences: a user can shadow a built-in provider id (pi's `registerProvider` overrides it), and `normalizeStoreIds()` must skip a rename that would clobber an existing bare entry — it returns `{ changed, skipped }` and `index.ts` warns at session start.
+- A slash in an id still breaks model references (pi splits `provider/model` at the first slash), so ids stay slugified.
+
+## 2026-12-11 — Check models
+- `src/model-check.ts` is the only place that issues chat requests for checking; `checkModels(target, ids)` never throws and returns one `ModelCheck` per id, `status: 0` meaning a network/timeout failure.
+- `src/flows/check.ts` owns the *policy* (which rows get selected, how failures are summarized). Keep the policy there so the wizard and Discover cannot drift.
+- `reviewChanges` runs caller actions through `onAction` and keeps the list open. Apply, select-all and select-free are the review's own verbs and must never be routed to `onAction` — routing Apply there made the model step unable to submit.
+- Check results live in a caller-held `Map<string, ModelCheck>` because the wizard rebuilds its `ReviewItem[]` every pass; the tag is re-applied from that cache.
+
+## 2026-12-11 — Renaming a provider
+- `renameProvider` (`src/flows/edit.ts`, exported) is the only rename path. It rebuilds the providers object key-by-key so the entry keeps its file position, moves the auth entry via `renameProviderApiKey`, and calls `renameManaged` so the models.dev mirror follows.
+- `Ctrl+R` means rename on the provider list and discover inside a provider's model workspace; that asymmetry is intentional (the list has no discover).
+- Rename rejects an existing target id and a no-op (same slug). Slugs come from `slugify` + `normalizeProviderId`, so pasting `custom.foo` renames to `foo`.
+- Debugging gotcha for UI smoke tests: `src/config.ts` resolves the store from `PI_CODING_AGENT_DIR`, so a script that forgets it sees an empty provider list and every list action is disabled.
+
+## 2026-12-11 — Vendored pi-tui primitives
+- Why: omp 19's canonical `@oh-my-pi/pi-tui` root dropped the legacy component/keys helpers (`Input`, `Key`, `matchesKey`, width/wrap text utils) that `@mariozechner/pi-tui` and `@earendil-works/pi-tui` used to provide; those old scope names are remapped onto the canonical package, so importing them fails with `Export named 'Input' not found in module 'omp-legacy-pi-bundled:@oh-my-pi/pi-tui'`.
+- What: `vendor/pi-tui/` holds byte-identical sources from `@earendil-works/pi-tui` 0.82.1 (MIT, see `LICENSE.txt`), including `get-east-asian-width` inlined under `width/`. `vendor/pi-tui/index.ts` is the only import surface and exports `Input`, `Key`, `matchesKey`, `KeyId`, `truncateToWidth`, `visibleWidth`, `wrapTextWithAnsi`. Every vendored module is relative-import only.
+- Constraint: never re-import pi-tui from `src/`; all consumers import `../../vendor/pi-tui/index.ts` (root `index.ts` uses `./vendor/...`). Touch `vendor/` only to fix a vendored bug, never as a convenience. The `Input` options object is ignored — the prompt stays `'> '`; that is pre-existing behavior, not a regression.
+- Only `@oh-my-pi/pi-coding-agent` stays external (`ExtensionAPI`, `getAgentDir`), as an optional peer dependency; `package.json` `files[]` includes `vendor`.
+- Tests: `npm run check` (syntax check over src + vendor) plus plugin load verification (installed plugin loads and a one-shot prompt answers).
+
+## 2026-12-14 — Host resolution across pi, pi-bolt and omp
+- The extension must load in three harnesses that expose the agent package under three scopes. pi 1.5.2 and pi-bolt 1.9.0 resolve `@earendil-works/pi-coding-agent` and `@mariozechner/pi-coding-agent` (loader aliases) but not `@oh-my-pi/*`; omp 18.12.6 resolves `@oh-my-pi/*` and `@earendil-works/*`. `@earendil-works` is the only scope all three accept.
+- `src/host.ts` imports `./host/earendil.ts`, `./host/ohmy.ts`, `./host/mariozechner.ts` in that order and keeps the first module that does not throw. Each shim is a one-line re-export so a missing scope only fails its own module. `CodingAgent` is that resolved namespace; `src/config.ts` uses it for `getAgentDir()`.
+- Static imports are mandatory here: in omp's Bun runtime a bare-specifier `import()` rejects even when a static import of the same scope works, and `import.meta.resolve()` fails in every host. Do not "simplify" the shims into one dynamic import.
+- Type-only imports are erased before load in all three hosts, so `import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"` is safe everywhere; do not put a runtime import of a host scope outside `src/host/`.
+- `getAgentDir()` differs by host: pi and pi-bolt report `~/.pi/agent`, omp reports `~/.omp/agent`. All three honour `PI_CODING_AGENT_DIR` (the env name is derived from the package's `piConfig.name`, which is unset in every build, so it is always `PI_`); `OMP_CODING_AGENT_DIR` does nothing. One store path therefore cannot be shared across harnesses unless that variable is set; the store defaults to whichever host loaded the extension.
+- `package.json` declares all three scopes as optional peer dependencies. `npm run check` now also covers `src/host.ts` and `src/host/*.ts`.
+- `node --check` parses a file as ESM only when it sees a static import/export; a file whose only module marker is a top-level `await` is parsed as CJS and its `type` declaration is a syntax error. This is why `src/host.ts` exports its `HostPackage` type.
+
+## 2026-12-14 — Per-harness registration: omp vs pi/pi-bolt (UX/compat pass)
+- `src/host.ts` now also exports `HOST_IS_OMP`. Every host resolves `@earendil-works` (pi, pi-bolt and omp all alias it), so resolution order alone cannot identify the harness; only omp aliases `@oh-my-pi/*`. The detection is a second top-level `await import("./host/ohmy.ts")` after the resolver loop: it loads on omp and throws on pi/pi-bolt. Verified both ways (`bun` → true, `node` with only `@earendil-works`/`@mariozechner` present → false).
+- `oauth` block in `toProviderConfig` is omp-only. Symptom it fixes: pi 1.5.2 / pi-bolt 1.9.0 require `login()` to return a full `OAuthCredentials` object; returning the pasted-key string there is spread into a char-keyed object that corrupts `auth.json`. omp accepts `OAuthCredentials | string`, so the string stays.
+- `thinkingLevelMap` is omp-only-gated *out*. omp's `ProviderConfig` model type has `thinking?: ThinkingConfig` and no `thinkingLevelMap`; the omp type is not shipped as `.d.ts`, so the mapping shape is still unknown. Trade-off accepted: reasoning-effort ceilings work on pi/pi-bolt and are dropped on omp until `ThinkingConfig` is pinned. Do not "restore" the field on omp without that shape.
+- `refreshRegistrations` used to swallow failures. It now pushes into a module queue drained by `drainRegistrationErrors()`; `index.ts` drains it on `session_start` and again at the top of every provider-list pass. Typed shape of `normalizeStoreIds`'s result is `StoreMigration` in `src/config.ts` (was an inline literal type).
+
+## 2026-12-14 — Review actions: `exitActions` (supersedes the 2026-12-11 reviewChanges entry)
+- `reviewChanges` gained `exitActions?: string[]`. An action listed there closes the list and comes back as `result.action`, with `decisions` built from the current selection. Before this, unknown actions were routed to `onAction` and the wizard's `Back` / `Discover` / `Add by ID` were unreachable — pressing them re-rendered the same list.
+- `onAction` is now strictly for actions that keep the list open (Check models). Apply, select-all and select-free remain the review's own and never reach a caller.
+- Select-all now toggles: all selectable filtered rows selected → deselect, otherwise select. This matches Space (`onToggle`) and `Ctrl+A` (`onAll`); previously the toolbar verb only ever added.
+- The toggle-mode hint line in `workbench.ts` now advertises `/ filter`; the key was always handled there, it just was undocumented in the hint.
+
+## 2026-12-14 — Startup and write-path robustness
+- `syncProvider` re-reads `managedProvider(providerId)` after the `fetchModelMetadata` await and returns null when the mirror changed or vanished. Symptom it fixes: a model suppressed mid-fetch was written back from the pre-fetch copy and resurrected in the next sync. Sync state is now written *after* the config (`saveModelsConfig` first), so a failed config write cannot leave state claiming ids the store never got.
+- `saveSyncState` now `mkdirSync(dirname(SYNC_STATE_PATH), { recursive: true })`. Symptom: with `PI_CODING_AGENT_DIR` pointing at a fresh directory, the first `markManaged` threw after the provider was already saved, surfacing as a generic "Could not complete".
+- `normalizeStoreIds()` at module load is wrapped in try/catch in `index.ts`; a read-only agent dir or `ENOSPC` used to abort module load, so the command never registered and nothing was reported.
+- `providerSettings` (`src/flows/edit.ts`) guards both store reads; a corrupt `custom-providers.json` now notifies and returns instead of throwing out of the editor.
+
+## 2026-12-14 — Model checks and API-key commands
+- `src/model-check.ts` sends the check request with `redirect: "manual"`. The request carries `Authorization` / `x-api-key`, and the default `follow` would hand the key to the redirect target. A 3xx (or `opaqueredirect`, status 0) reports as `302 redirected (check the base URL)` rather than a fake success. Verified against a local 302 server.
+- `resolveApiKeyForProbe` runs a `!cmd` key with `timeout: 5000`. Symptom: a hanging command (a password prompt, a stuck network call) froze the TUI indefinitely. A timeout returns `undefined`, which reads as the same 401 a wrong key gets.
+
+## 2026-12-14 — Shortcut keys are bare letters
+- README/README.zh-CN and the provider-list empty state claimed `Ctrl+N`, `Ctrl+R`, `Ctrl+T`, `Ctrl+U`, `Ctrl+O`, `Ctrl+E`, `Ctrl+D`, `Ctrl+F`. The real bindings are bare letters on a focused list while not filtering: `a` add, `r` rename/discover, `c` check models, `f` refresh metadata, `o` overrides, `e` settings, `x` remove (and `d` discover, `b` back, `n` add-by-ID in the add wizard).
+- `Ctrl+A` (toggle all selectable filtered rows) and `Ctrl+K` (jump to the action bar) are genuinely Ctrl keys and stay documented; `Ctrl+S` is the in-field confirm, so `Save / Ctrl+S` wording is still correct.

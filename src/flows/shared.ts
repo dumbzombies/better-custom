@@ -1,6 +1,6 @@
 import { probeInfoSummary } from "model-probe";
 import { serializeApiKey } from "../api-key.ts";
-import { loadModelsConfig, STORE_PATH, removeProviderApiKey, saveModelsConfig, saveProviderApiKey } from "../config.ts";
+import { loadModelsConfig, normalizeProviderId, STORE_PATH, removeProviderApiKey, saveModelsConfig, saveProviderApiKey } from "../config.ts";
 import { describeInfo, describeStoredModel } from "../format.ts";
 import { unmarkManaged } from "../modelsdev-sync.ts";
 import { buildModelEntry, modelIdOf, modelOptionsFromProbe } from "../model-entry.ts";
@@ -15,6 +15,7 @@ import type {
 	SelectItem,
 } from "../types.ts";
 import { storedDetails } from "../ui/metadata.ts";
+import { panelConfirm } from "../ui/panel.ts";
 import { dedupe, normalizeEndpoint } from "../url.ts";
 
 // Load config, hand the provider to a mutator, and save if it returns true.
@@ -79,7 +80,7 @@ export function describeProviderInline(providerId: string, provider: any): { lab
 	return {
 		label: providerId,
 		suffix,
-		searchText: `${providerId} ${api} ${endpoint} ${modelCount}`,
+		searchText: `${providerId} ${providerId} ${api} ${endpoint} ${modelCount}`,
 	};
 }
 
@@ -152,6 +153,24 @@ export async function removeProvider(ctx: CommandContext, providerId: string): P
 	unmarkManaged(providerId);
 	ctx.ui.notify(`Deleted provider "${providerId}" from ${STORE_PATH}`, "info");
 	return true;
+}
+
+// Confirm, then delete a whole provider (config entry, stored key, sync mirror).
+// Shared by the provider list and by Settings so both show the same prompt.
+export async function deleteProviderFlow(ctx: CommandContext, providerId: string): Promise<boolean> {
+	let provider: Record<string, unknown> | undefined;
+	try {
+		provider = loadModelsConfig().providers?.[providerId];
+	} catch (error) {
+		ctx.ui.notify(`Could not read ${STORE_PATH}: ${error instanceof Error ? error.message : String(error)}`, "error");
+		return false;
+	}
+	if (!provider) {
+		ctx.ui.notify(`Provider "${providerId}" no longer exists.`, "warning");
+		return false;
+	}
+	if (!(await panelConfirm(ctx, "Delete provider?", describeProvider(providerId, provider)))) return false;
+	return removeProvider(ctx, providerId);
 }
 
 export async function persistProvider(ctx: CommandContext, providerId: string, providerConfig: any): Promise<boolean> {	let config: ModelsConfig;

@@ -1,7 +1,7 @@
-import { Key } from "@mariozechner/pi-tui";
+import { Key } from "../../vendor/pi-tui/index.ts";
 import { fetchModelMetadata, getMetadataSourceLabel, type MetadataField, type ModelMetadataOptions } from "model-probe";
 import { describeApiKey, parseApiKeyInput } from "../api-key.ts";
-import { CUSTOM_PREFIX, ensureCustomId, loadModelsConfig } from "../config.ts";
+import { loadModelsConfig, normalizeProviderId } from "../config.ts";
 import { formatTokens, parseTokenInput } from "../format.ts";
 export { parseTokenInput } from "../format.ts";
 import { REASONING_LEVELS } from "../types.ts";
@@ -163,7 +163,7 @@ export async function promptManualModels(
 			refreshFields();
 		},
 		actions: () => [
-			{ id: "add", label: ids.length > 1 ? `Add (${ids.length})` : "Add", key: Key.ctrl("s"), disabled: !ids.length || !!validation() },
+			{ id: "add", label: ids.length > 1 ? `Add (${ids.length})` : "Add", key: "s", disabled: !ids.length || !!validation() },
 			{ id: "cancel", label: "Cancel" },
 		],
 	});
@@ -190,12 +190,12 @@ export async function promptEndpoint(ctx: CommandContext, style: ProviderStyle, 
 }
 
 export async function promptProviderId(ctx: CommandContext, endpoint: string, suggestion?: string): Promise<string | null> {
-	const suggested = ensureCustomId(slugify(suggestion ?? suggestProviderId(endpoint)));
+	const suggested = normalizeProviderId(slugify(suggestion ?? suggestProviderId(endpoint)));
 	while (true) {
-		const input = await panelInput(ctx,`Provider name (blank = ${suggested})`, "A unique name, e.g. work-relay; the custom. prefix is added automatically");
+		const input = await panelInput(ctx,`Provider name (blank = ${suggested})`, "A unique name, e.g. work-relay");
 		if (input === undefined) return null;
-		const id = ensureCustomId(slugify(input.trim() || suggested));
-		if (id === CUSTOM_PREFIX) { ctx.ui.notify("Provider name is required.", "warning"); continue; }
+		const id = normalizeProviderId(slugify(input.trim() || suggested));
+		if (!id) { ctx.ui.notify("Provider name is required.", "warning"); continue; }
 		try {
 			if (loadModelsConfig().providers?.[id]) { ctx.ui.notify(`Provider "${id}" already exists. Choose another name.`, "warning"); continue; }
 		} catch (error) { ctx.ui.notify(`Could not read provider configuration: ${String(error)}`, "error"); return null; }
@@ -228,7 +228,7 @@ export async function promptProviderConnection(
 		{ value: "anthropic", label: "Anthropic Messages" }, { value: "gemini", label: "Gemini" }, { value: "ollama", label: "Ollama" },
 	];
 	const suggestedName = () => {
-		try { return ensureCustomId(slugify(preset?.suggestion ?? (raw ? suggestProviderId(normalizeEndpoint(raw, api)) : "provider"))); }
+		try { return normalizeProviderId(slugify(preset?.suggestion ?? (raw ? suggestProviderId(normalizeEndpoint(raw, api)) : "provider"))); }
 		catch { return "custom.provider"; }
 	};
 	while (true) {
@@ -259,14 +259,14 @@ export async function promptProviderConnection(
 					if (!styles.some((option) => option.value === value)) return "Choose an API protocol.";
 					style = value as ProviderStyle; api = apiForStyle(style);
 				} else if (field.action === "name") {
-					const nextName = value.trim() ? ensureCustomId(slugify(value.trim())) : undefined;
-					if (nextName === CUSTOM_PREFIX) return "Enter a provider name.";
+					const nextName = value.trim() ? normalizeProviderId(slugify(value.trim())) : undefined;
+					if (!nextName) return "Enter a provider name.";
 					name = nextName;
 				} else if (field.action === "key") apiKey = !value.trim() ? initial?.apiKey ?? { mode: "none" } : value.trim() === "-" ? { mode: "none" } : parseApiKeyInput(value);
 				issue = "";
 				update();
 			},
-			actions: () => [{ id: "continue", label: "Next: add models", key: Key.ctrl("s"), disabled: !raw }, { id: "cancel", label: "Cancel" }],
+			actions: () => [{ id: "continue", label: "Next: add models", key: "s", disabled: !raw }, { id: "cancel", label: "Cancel" }],
 		});
 		if (!event || event.action === "cancel") return null;
 		try {

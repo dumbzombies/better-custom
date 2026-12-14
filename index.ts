@@ -1,23 +1,51 @@
-import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
-import { Key } from "@mariozechner/pi-tui";
-import { loadModelsConfig, normalizeStoreIds, readLegacyProviders, STORE_PATH } from "./src/config.ts";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { Key } from "./vendor/pi-tui/index.ts";
+import { loadModelsConfig, normalizeStoreIds, readLegacyProviders, STORE_PATH, type StoreMigration } from "./src/config.ts";
 import { addProviderFlow } from "./src/flows/add.ts";
-import { editSingleProvider, editProviderConnection, providerConnectionDetails } from "./src/flows/edit.ts";
+import { editSingleProvider, editProviderConnection, providerConnectionDetails, renameProvider } from "./src/flows/edit.ts";
 import { migrateLegacyFlow } from "./src/flows/migrate.ts";
+import { deleteProviderFlow } from "./src/flows/shared.ts";
 import { managedProvider, describeSyncResult, syncAllManaged } from "./src/modelsdev-sync.ts";
-import { bindRegistrationApi, refreshRegistrations } from "./src/registration.ts";
+import { bindRegistrationApi, drainRegistrationErrors, refreshRegistrations } from "./src/registration.ts";
 import { showWorkbench, workbenchState } from "./src/ui/workbench.ts";
 
 export default function customProviderWizard(pi: ExtensionAPI) {
 	bindRegistrationApi(pi);
-	normalizeStoreIds();
+	// A rename that collided with an existing entry is skipped rather than
+	// overwriting it; surface it once so the old entry can be cleaned up by hand.
+	// The write itself can fail (read-only agent dir, ENOSPC) — that must not
+	// take down module load, or the command never registers and nothing is said.
+	let migration: StoreMigration = { changed: false, skipped: [] };
+	let migrationError: string | undefined;
+	try {
+		migration = normalizeStoreIds();
+	} catch (error) {
+		migrationError = error instanceof Error ? error.message : String(error);
+	}
+	if (migrationError) {
+		pi.on("session_start", (_event, ctx) => {
+			ctx.ui.notify(`Could not write the provider store: ${migrationError}`, "warning");
+		});
+	}
+	if (migration.skipped.length) {
+		pi.on("session_start", (_event, ctx) => {
+			ctx.ui.notify(`Could not rename ${migration.skipped.join(", ")}: an entry without the old prefix already exists.`, "warning");
+		});
+	}
 	refreshRegistrations();
+	// Failures from the first registration pass, and from any later one (save,
+	// sync), reach the user instead of leaving a provider missing from /model.
+	pi.on("session_start", (_event, ctx) => {
+		for (const message of drainRegistrationErrors()) ctx.ui.notify(message, "warning");
+	});
 
 	pi.registerCommand("custom-provider", {
 		description: "Browse custom providers, inspect model metadata, and review configuration changes",
 		handler: async (_args, ctx) => {
 			const state = workbenchState();
 			while (true) {
+				// A save or edit since the last pass may have failed to register.
+				for (const message of drainRegistrationErrors()) ctx.ui.notify(message, "warning");
 				let providers: Record<string, any>;
 				try { providers = loadModelsConfig().providers ?? {}; }
 				catch (error) { ctx.ui.notify(`Could not read ${STORE_PATH}: ${String(error)}`, "error"); return; }
@@ -50,9 +78,11 @@ export default function customProviderWizard(pi: ExtensionAPI) {
 						];
 						row.searchText = `${row.value} ${updated.baseUrl ?? ""} ${updated.api ?? ""}`;
 					},
-					empty: "No providers yet. Ctrl+N or Tab → Add provider to get started.",
+					empty: `No providers yet. Press "a" or Tab → Add provider to get started.`,
 					actions: [
-						{ id: "add", label: "+ Add provider", key: Key.ctrl("n") },
+						{ id: "add", label: "+ Add provider", key: "a" },
+						{ id: "rename", label: "Rename provider", key: "r", disabled: !items.length },
+						{ id: "delete", label: "Remove provider", key: "x", disabled: !items.length },
 						...(legacy.length ? [{ id: "migrate", label: `Import legacy (${legacy.length})` }] : []),
 					],
 				});
@@ -61,6 +91,11 @@ export default function customProviderWizard(pi: ExtensionAPI) {
 					if (choice.action === "add") {
 						const id = await addProviderFlow(ctx);
 						if (id) { state.query = ""; state.value = id; await editSingleProvider(ctx, id); }
+					} else if (choice.action === "rename" && choice.value) {
+						const renamed = await renameProvider(ctx, choice.value);
+						if (renamed) { state.query = ""; state.value = renamed; }
+					} else if (choice.action === "delete" && choice.value) {
+						if (await deleteProviderFlow(ctx, choice.value)) { state.query = ""; state.value = undefined; }
 					} else if (choice.action === "migrate") await migrateLegacyFlow(ctx);
 					else if (choice.value) await editSingleProvider(ctx, choice.value);
 				} catch (error) { ctx.ui.notify(`Could not complete this action: ${String(error)}`, "error"); }

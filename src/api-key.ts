@@ -11,6 +11,10 @@ export function resolveApiKeyForProbe(mode: ApiKeyMode, storedValue?: string): s
 			return execSync(storedValue, {
 				encoding: "utf8",
 				stdio: ["ignore", "pipe", "pipe"],
+				// A key command that blocks (a password prompt, a network call) would
+				// otherwise freeze the TUI; a timeout resolves to no key, which reads
+				// as the same 401 a wrong key gets.
+				timeout: 5000,
 			}).trim();
 		} catch {
 			return undefined;

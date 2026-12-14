@@ -15,8 +15,8 @@
 // State lives in custom-provider-sync.json next to custom-providers.json; the
 // models themselves stay in custom-providers.json, so nothing here is needed
 // to make a provider work.
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { fetchModelMetadata } from "model-probe";
 import { AGENT_DIR, loadModelsConfig, saveModelsConfig } from "./config.ts";
 import { applyModelMetadata, buildModelEntry, modelIdOf, modelOptionsFromProbe } from "./model-entry.ts";
@@ -47,6 +47,9 @@ export function loadSyncState(): SyncState {
 }
 
 function saveSyncState(state: SyncState): void {
+	// The agent dir may not exist yet when PI_CODING_AGENT_DIR points somewhere
+	// fresh; without this the first markManaged fails after the provider saved.
+	mkdirSync(dirname(SYNC_STATE_PATH), { recursive: true });
 	writeFileSync(SYNC_STATE_PATH, `${JSON.stringify(state, null, "\t")}\n`, "utf8");
 }
 
@@ -118,16 +121,20 @@ export async function syncProvider(providerId: string): Promise<SyncResult | nul
 	// released since, and resurrect ones the user never chose. Throws instead,
 	// which callers treat as "try again next session".
 	const { infoById: catalog } = await fetchModelMetadata([], { catalogProviderId: managed.modelsDevProviderId, requireLiveCatalog: true });
+	// Re-read after the network round-trip: the user may have suppressed models
+	// or deleted the provider while the catalog was in flight, and writing the
+	// pre-fetch copy back would resurrect every suppression made meanwhile.
+	const freshManaged = managedProvider(providerId);
+	if (!freshManaged || freshManaged.modelsDevProviderId !== managed.modelsDevProviderId) return null;
 	const config = loadModelsConfig();
 	const provider = config.providers?.[providerId];
-	if (managedProvider(providerId)?.modelsDevProviderId !== managed.modelsDevProviderId) return null;
 	if (!provider) {
 		unmarkManaged(providerId);
 		return null;
 	}
 
-	const suppressed = new Set(managed.suppressed);
-	const owned = new Set(managed.ownedIds);
+	const suppressed = new Set(freshManaged.suppressed);
+	const owned = new Set(freshManaged.ownedIds);
 	const models: any[] = Array.isArray(provider.models) ? provider.models : [];
 	const result: SyncResult = { added: 0, updated: 0, removed: 0 };
 
@@ -161,13 +168,14 @@ export async function syncProvider(providerId: string): Promise<SyncResult | nul
 
 	provider.models = models;
 	// The mirror now owns exactly the catalog ids the user hasn't suppressed.
-	managed.ownedIds = [...catalog.keys()].filter((id) => !suppressed.has(id));
-	const state = loadSyncState();
-	state.autoUpdate ||= {};
-	state.autoUpdate[providerId] = managed;
-	saveSyncState(state);
-
+	freshManaged.ownedIds = [...catalog.keys()].filter((id) => !suppressed.has(id));
+	// Config first, then state: a failed config write must not leave the state
+	// claiming ids the store never received.
 	if (result.added > 0 || result.updated > 0 || result.removed > 0) saveModelsConfig(config);
+	const freshState = loadSyncState();
+	freshState.autoUpdate ||= {};
+	freshState.autoUpdate[providerId] = freshManaged;
+	saveSyncState(freshState);
 	return result;
 }
 
