@@ -1,16 +1,25 @@
-// Auto-update for providers whose model list mirrors a models.dev catalog
-// entry (the "Add provider → From models.dev catalog" path).
+// Auto-update for providers whose model list is mirrored from elsewhere.
 //
-// The catalog is the source of truth for these providers: a sync adds models
-// published since the last run, refreshes the metadata fields the catalog
-// carries (context / max-out / image / reasoning / cost), and drops models the
-// catalog no longer lists. Two sets of ids keep that safe:
+//   models.dev catalog — the "Add provider → From models.dev catalog" path.
+//   The catalog is the source of truth: a sync adds models published since the
+//   last run, refreshes the metadata fields the catalog carries (context /
+//   max-out / image / reasoning / cost), and drops models the catalog no
+//   longer lists.
 //
-//   ownedIds   — catalog ids this provider mirrors. Only these are ever
-//                removed by a sync, so hand-added models survive.
-//   suppressed — catalog ids the user deselected when adding the provider, or
-//                deleted afterwards. Never re-added, so a sync can't resurrect
-//                a model the user got rid of.
+//   endpoint — the provider's own GET /v1/models (model-probe adapts the path
+//   to wherever /models is actually mounted), probed at session start. This
+//   sync is additive only: it adds models the gateway now lists and refreshes
+//   their metadata, but never removes anything. A gateway's /models is often
+//   key-scoped or partial, so an id missing from the list means "not visible to
+//   this key", not "gone"; deletion stays an explicit, reviewed action.
+//
+// Two sets of ids keep both sources safe:
+//
+//   ownedIds   — model ids the mirror added for this provider. Only catalog
+//                ids are ever removed by a sync, so hand-added models survive.
+//   suppressed — ids the user deselected when adding the provider, or deleted
+//                afterwards. Never re-added, so a sync can't resurrect a model
+//                the user got rid of.
 //
 // State lives in custom-provider-sync.json next to custom-providers.json; the
 // models themselves stay in custom-providers.json, so nothing here is needed
@@ -18,17 +27,21 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fetchModelMetadata } from "model-probe";
+import type { MetadataBatchResult } from "model-probe";
+import { apiKeyFromProvider, resolveApiKeyForProbe } from "./api-key.ts";
 import { AGENT_DIR, loadModelsConfig, saveModelsConfig } from "./config.ts";
-import { applyModelMetadata, buildModelEntry, modelIdOf, modelOptionsFromProbe } from "./model-entry.ts";
+import { applyModelMetadata, buildModelEntry, modelIdOf, modelOptionsFromProbe, providerStyleOf } from "./model-entry.ts";
 
 export const SYNC_STATE_PATH = join(AGENT_DIR, "custom-provider-sync.json");
 
 export type ManagedProvider = {
-	/** models.dev catalog provider id this provider mirrors. */
-	modelsDevProviderId: string;
-	/** Catalog ids the mirror owns — a sync removes these when the catalog drops them. */
+	/** Which list this provider mirrors. Absent on legacy entries, which were all catalog mirrors. */
+	source?: "models.dev" | "endpoint";
+	/** models.dev catalog provider id this provider mirrors (source "models.dev" only). */
+	modelsDevProviderId?: string;
+	/** Ids a sync added for this provider. The catalog path removes these when the catalog drops them; endpoint mirrors keep them. */
 	ownedIds: string[];
-	/** Catalog ids the user removed on purpose; never re-added. */
+	/** Ids the user removed on purpose; never re-added. */
 	suppressed: string[];
 };
 
@@ -71,11 +84,29 @@ export function markManaged(
 	const selected = new Set(selectedIds);
 	const catalog = new Set(catalogIds);
 	state.autoUpdate[providerId] = {
+		source: "models.dev",
 		modelsDevProviderId,
 		ownedIds: [...selected].filter((id) => catalog.has(id)),
 		suppressed: [...catalog].filter((id) => !selected.has(id)),
 	};
 	saveSyncState(state);
+}
+
+// Start mirroring a provider's own /models endpoint. Replaces any previous
+// entry: a provider is mirrored from one source at a time, and carrying a
+// stale modelsDevProviderId into an endpoint entry would let the catalog path
+// act on it.
+export function markEndpointManaged(providerId: string, addedIds: string[] = []): void {
+	const state = loadSyncState();
+	state.autoUpdate ||= {};
+	state.autoUpdate[providerId] = { source: "endpoint", ownedIds: [...new Set(addedIds)], suppressed: [] };
+	saveSyncState(state);
+}
+
+export function managedSourceLabel(managed: ManagedProvider): string {
+	if (managed.source === "endpoint") return "/v1/models";
+	const id = managed.modelsDevProviderId?.trim();
+	return id ? `models.dev/${id}` : "models.dev";
 }
 
 export function unmarkManaged(providerId: string): void {
@@ -109,18 +140,32 @@ export function suppressModels(providerId: string, modelIds: string[]): void {
 export type SyncResult = { added: number; updated: number; removed: number };
 
 // One provider's sync. Returns null when the provider isn't mirrored (or has
-// disappeared), and throws when the catalog can't be reached so callers can
-// decide how loud to be.
+// disappeared). The catalog path throws when the catalog can't be reached so
+// callers can decide how loud to be; the endpoint path returns null instead,
+// because an unreachable gateway is routine (offline, key without /models).
 export async function syncProvider(providerId: string): Promise<SyncResult | null> {
 	const managed = managedProvider(providerId);
 	if (!managed) return null;
+	// Entries written before `source` existed were all catalog mirrors.
+	if (managed.source === "endpoint") return syncFromEndpoint(providerId);
+	// A catalog mirror with no provider id has nothing to fetch; bailing beats
+	// asking for an empty catalog, which the removal pass would read as truth.
+	if (!managed.modelsDevProviderId) return null;
+	return syncFromCatalog(providerId, managed, managed.modelsDevProviderId);
+}
 
+// Catalog mirror: authoritative for membership, so it adds, refreshes AND
+// removes.
+async function syncFromCatalog(providerId: string, managed: ManagedProvider, catalogProviderId: string): Promise<SyncResult | null> {
 	// Only sync against the live catalog (or this machine's own recent copy of
 	// it). Offline, the catalog falls back to a published snapshot that can be
 	// months older than the store — syncing against that would delete models
 	// released since, and resurrect ones the user never chose. Throws instead,
 	// which callers treat as "try again next session".
-	const { infoById: catalog } = await fetchModelMetadata([], { catalogProviderId: managed.modelsDevProviderId, requireLiveCatalog: true });
+	const { infoById: catalog } = await fetchModelMetadata([], { catalogProviderId, requireLiveCatalog: true });
+	// An empty catalog is a broken lookup, not a provider with no models.
+	// Without this guard the removal pass would wipe every mirrored model.
+	if (!catalog.size) return null;
 	// Re-read after the network round-trip: the user may have suppressed models
 	// or deleted the provider while the catalog was in flight, and writing the
 	// pre-fetch copy back would resurrect every suppression made meanwhile.
@@ -135,7 +180,7 @@ export async function syncProvider(providerId: string): Promise<SyncResult | nul
 
 	const suppressed = new Set(freshManaged.suppressed);
 	const owned = new Set(freshManaged.ownedIds);
-	const models: any[] = Array.isArray(provider.models) ? provider.models : [];
+	const models: unknown[] = Array.isArray(provider.models) ? provider.models : [];
 	const result: SyncResult = { added: 0, updated: 0, removed: 0 };
 
 	// Remove mirrored models the catalog dropped; hand-added ones are untouched
@@ -179,8 +224,104 @@ export async function syncProvider(providerId: string): Promise<SyncResult | nul
 	return result;
 }
 
-// Sync every mirrored provider. Catalog failures are swallowed: startup must
-// never be blocked (or noisy) because models.dev is unreachable.
+// Endpoint mirror: the gateway's own /models listing. Additive only — see the
+// header for why a missing id is not evidence of deletion.
+async function syncFromEndpoint(providerId: string): Promise<SyncResult | null> {
+	const config = loadModelsConfig();
+	const provider = config.providers?.[providerId];
+	if (!provider) {
+		unmarkManaged(providerId);
+		return null;
+	}
+	// model-probe normalizes the base URL and adapts the listing path, but it
+	// still needs one to probe.
+	const baseUrl = typeof provider.baseUrl === "string" ? provider.baseUrl.trim() : "";
+	if (!baseUrl) return null;
+
+	const key = apiKeyFromProvider(providerId, provider);
+	const apiKey = resolveApiKeyForProbe(key.mode, key.value);
+	const ollama = providerStyleOf(provider) === "ollama";
+
+	// A many-model gateway can take a while to enumerate; cap the whole probe so
+	// a startup sync can't hang the session. model-probe already bounds each
+	// individual request.
+	let probedIds: string[];
+	let probedInfo: MetadataBatchResult["infoById"];
+	try {
+		const probed = await fetchModelMetadata([], {
+			baseUrl,
+			api: typeof provider.api === "string" ? provider.api : undefined,
+			apiKey,
+			ollama,
+			signal: AbortSignal.timeout(45_000),
+		});
+		probedIds = probed.ids;
+		probedInfo = probed.infoById;
+	} catch {
+		// Aborted or unreachable — same contract as the catalog path: try again
+		// next session rather than failing startup.
+		return null;
+	}
+
+	// Re-read after the network round-trip for the same reason the catalog path
+	// does: the user may have turned auto-update off, switched source, or
+	// suppressed models while the probe was in flight.
+	const freshManaged = managedProvider(providerId);
+	if (!freshManaged || freshManaged.source !== "endpoint") return null;
+	// An empty listing is a probe that returned nothing useful (wrong path, key
+	// without access), not a gateway with zero models.
+	if (probedIds.length === 0) return null;
+	// The provider itself may have been deleted or edited meanwhile, so write
+	// into the current store rather than the snapshot we probed with.
+	const freshConfig = loadModelsConfig();
+	const freshProvider = freshConfig.providers?.[providerId];
+	if (!freshProvider) {
+		unmarkManaged(providerId);
+		return null;
+	}
+
+	const suppressed = new Set(freshManaged.suppressed);
+	const models: unknown[] = Array.isArray(freshProvider.models) ? freshProvider.models : [];
+	const result: SyncResult = { added: 0, updated: 0, removed: 0 };
+	const addedIds: string[] = [];
+
+	for (const id of probedIds) {
+		if (suppressed.has(id)) continue;
+		const info = probedInfo.get(id);
+		const index = models.findIndex((m) => modelIdOf(m) === id);
+		if (index === -1) {
+			// Image input is off by default here: a gateway's /models rarely says,
+			// and claiming image support for a text model makes pi send parts the
+			// provider rejects.
+			models.push(buildModelEntry(id, modelOptionsFromProbe(info, { reasoning: "xhigh", image: false })));
+			addedIds.push(id);
+			result.added++;
+			continue;
+		}
+		if (!info) continue;
+		const entry = typeof models[index] === "string" ? { id } : models[index];
+		if (applyModelMetadata(entry, info)) {
+			models[index] = entry;
+			result.updated++;
+		}
+	}
+
+	freshProvider.models = models;
+	// Endpoint syncs never shrink ownedIds: an id this sync can't see anymore is
+	// still one it owns, so a later deletion/undelete cycle stays coherent.
+	if (addedIds.length > 0) freshManaged.ownedIds = [...new Set([...freshManaged.ownedIds, ...addedIds])];
+	// Config first, then state: a failed config write must not leave the state
+	// claiming ids the store never received.
+	if (result.added > 0 || result.updated > 0) saveModelsConfig(freshConfig);
+	const freshState = loadSyncState();
+	freshState.autoUpdate ||= {};
+	freshState.autoUpdate[providerId] = freshManaged;
+	saveSyncState(freshState);
+	return result;
+}
+
+// Sync every mirrored provider. Failures are swallowed: startup must never be
+// blocked (or noisy) because models.dev or a gateway endpoint is unreachable.
 export async function syncAllManaged(): Promise<Array<{ providerId: string; result: SyncResult }>> {
 	const state = loadSyncState();
 	const ids = Object.keys(state.autoUpdate ?? {});

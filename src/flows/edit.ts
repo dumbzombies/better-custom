@@ -3,8 +3,8 @@ import { chatModelCandidates, fetchModelMetadata, probeDeveloperRole } from "mod
 import { apiKeyFromProvider, describeApiKey, parseApiKeyInput, resolveApiKeyForProbe, serializeApiKey } from "../api-key.ts";
 import { loadModelsConfig, normalizeProviderId, STORE_PATH, renameProviderApiKey, saveModelsConfig, saveProviderApiKey } from "../config.ts";
 import { describeInfo, describeStoredModel, formatCost, formatTokens } from "../format.ts";
-import { applyModelMetadata, applyReasoning, buildModelEntry, findModel, modelIdOf, modelMetadataChanges, readCeilingString, readModelOptions } from "../model-entry.ts";
-import { managedProvider, renameManaged, suppressModels } from "../modelsdev-sync.ts";
+import { applyModelMetadata, applyReasoning, buildModelEntry, findModel, modelIdOf, modelMetadataChanges, providerStyleOf, readCeilingString, readModelOptions } from "../model-entry.ts";
+import { describeSyncResult, managedProvider, managedSourceLabel, markEndpointManaged, renameManaged, suppressModels, syncProvider, unmarkManaged } from "../modelsdev-sync.ts";
 import type { CommandContext, DetailSection, ModelProbeInfo, ModelsConfig, ProviderApi } from "../types.ts";
 import { pickMany, selectOne } from "../ui/select.ts";
 import type { ModelCheck } from "../model-check.ts";
@@ -21,7 +21,6 @@ import {
 	deleteProviderFlow,
 	mutateProvider,
 	providerModelItems,
-	providerStyleOf,
 } from "./shared.ts";
 
 // Common metadata edits stay in the inspector and update drafts synchronously.
@@ -213,6 +212,22 @@ export function editProviderConnection(providerId: string, field: string, value:
 	} catch (error) { return error instanceof Error ? error.message : String(error); }
 }
 
+// Connection fields plus what governs the model list. Kept in one place so the
+// initial render and the post-edit refresh can't describe different sources.
+function settingsSections(providerId: string, provider: unknown, defaults: unknown): DetailSection[] {
+	const managed = managedProvider(providerId);
+	// Legacy entries predate `source`; they all mirrored models.dev. A catalog
+	// mirror without an id cannot sync at all, so it must not read as managed.
+	const endpoint = managed?.source === "endpoint";
+	const line = !managed
+		? "Static model list. Enable auto-sync to follow the endpoint's /v1/models at session start."
+		: endpoint
+			? "Syncs /v1/models at session start: new models are added and metadata refreshed. Removal stays a reviewed Discover action."
+			// managedSourceLabel keeps a catalog entry with no id readable.
+			: `Mirrors ${managedSourceLabel(managed)} at session start. Catalog sync can replace model metadata.`;
+	return [...providerConnectionDetails(providerId, provider, defaults, false), { title: "Model list", lines: [line] }];
+}
+
 // Connection settings are a field inspector, not interleaved with model tasks.
 async function providerSettings(ctx: CommandContext, providerId: string): Promise<string | null> {
 	const state = workbenchState(providerId);
@@ -236,18 +251,35 @@ async function providerSettings(ctx: CommandContext, providerId: string): Promis
 		const choice = await showWorkbench(ctx, {
 			title: `${providerId} · Settings`, form: true, state,
 			subtitle: "Connection changes save immediately.",
-			items: [{ value: providerId, label: providerId, details: [
-				...providerConnectionDetails(providerId, provider, defaults, false),
-				{ title: "Model list", lines: [managed ? `Mirrors models.dev/${managed.modelsDevProviderId} at session start. Catalog sync can replace model metadata.` : "Static model list. Discovery is always reviewed before applying."] },
-			] }],
+			items: [{ value: providerId, label: providerId, details: settingsSections(providerId, provider, defaults) }],
 			onEdit: (row, field, value) => {
 				const error = editProviderConnection(providerId, field.action!, value, defaults);
 				if (error) return error;
-				row.details = providerConnectionDetails(providerId, loadModelsConfig().providers?.[providerId], defaults, false);
+				row.details = settingsSections(providerId, loadModelsConfig().providers?.[providerId], defaults);
 			},
-			actions: [{ id: "back", label: "Back to models" }, ...(providerStyleOf(provider) === "openai" ? [{ id: "detect-role", label: "Detect role" }] : []), { id: "rename", label: "Rename" }, { id: "delete", label: "Delete provider" }],
+			actions: [{ id: "back", label: "Back to models" }, ...(providerStyleOf(provider) === "openai" ? [{ id: "detect-role", label: "Detect role" }] : []), { id: "sync", label: managed ? "Stop auto-sync" : "Auto-sync from /v1/models" }, { id: "rename", label: "Rename" }, { id: "delete", label: "Delete provider" }],
 		});
 		if (!choice || choice.action === "back") return providerId;
+		if (choice.action === "sync") {
+			if (managed) {
+				unmarkManaged(providerId);
+				ctx.ui.notify(`Auto-sync off for "${providerId}". The model list is now static.`, "info");
+				continue;
+			}
+			const confirmed = await panelConfirm(ctx, "Enable auto-sync?",
+				`At every session start, "${providerId}" reads the provider's /v1/models. Models the endpoint lists but the stored list lacks are added (ids you deleted stay deleted), metadata is refreshed from the endpoint, and no model is ever removed. Changes are written without review.`);
+			if (confirmed) {
+				markEndpointManaged(providerId);
+				try {
+					const result = await syncProvider(providerId);
+					const summary = result ? describeSyncResult(result) : "";
+					ctx.ui.notify(summary ? `Auto-sync on. First sync: ${summary}.` : "Auto-sync on. No new models found.", "info");
+				} catch (error) {
+					ctx.ui.notify(`Auto-sync on, but the first sync failed: ${String(error)}`, "error");
+				}
+			}
+			continue;
+		}
 		if (choice.action === "detect-role") await changeDeveloperRole(ctx, providerId, true);
 		else if (choice.action === "rename") { const renamed = await renameProvider(ctx, providerId); if (renamed) providerId = renamed; }
 		else if (choice.action === "delete") {

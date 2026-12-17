@@ -9,6 +9,9 @@ export type WorkbenchState = {
 	detail: number;
 	scroll: number;
 	action: number;
+	/** Action the cursor is on. An index alone is not stable: one state object
+	 * can render pages with different action lists. */
+	actionId?: string;
 	bodyFocus?: "list" | "details";
 };
 export const workbenchState = (value?: string): WorkbenchState => ({ query: "", value, focus: "list", detail: 0, scroll: 0, action: 0 });
@@ -32,7 +35,6 @@ type Options = {
 	/** Synchronous draft update. Return a validation message to keep editing. */
 	onEdit?: (item: SelectItem, field: DetailField, value: string) => string | undefined | Promise<string | undefined>;
 	enterAction?: string;
-	enterHint?: () => string;
 	empty?: string;
 };
 type Editing = { row: SelectItem; field: DetailField; input?: Input; choice: number; replace: boolean; error?: string };
@@ -44,6 +46,21 @@ const pad = (text: string, width: number) => {
 	return clipped + " ".repeat(Math.max(0, width - visibleWidth(clipped)));
 };
 
+// Hints are ranked rather than fixed: the drawer is narrow on a phone, and a
+// single long string loses its tail exactly where the terminal is smallest —
+// which used to cut "Esc" and "Tab" off the end. Segments are added until the
+// next one no longer fits, so the keys that get you unstuck come first.
+const hintText = (segments: Array<string | undefined>, width: number): string => {
+	const kept: string[] = [];
+	for (const segment of segments) {
+		if (!segment) continue;
+		const next = kept.length ? `${kept.join(" · ")} · ${segment}` : segment;
+		if (visibleWidth(next) > width) break;
+		kept.push(segment);
+	}
+	return kept.join(" · ");
+};
+
 // The browser, inspector and inline editor share one component. Editing a
 // common field never closes/reopens the workspace or creates another modal.
 export async function showWorkbench(ctx: CommandContext, options: Options): Promise<WorkbenchResult | null> {
@@ -52,6 +69,19 @@ export async function showWorkbench(ctx: CommandContext, options: Options): Prom
 	if (options.compact && state.focus === "details") state.focus = "list";
 	state.bodyFocus ??= options.form || state.focus === "details" ? "details" : "list";
 	const getActions = () => typeof options.actions === "function" ? options.actions() : options.actions ?? [];
+	// Resolve the remembered action by id every pass. Indexes cannot be carried
+	// across pages: Settings and the model list both render into this state, so
+	// an index that pointed at "Auto-sync" could land on "Delete provider".
+	const actionIndexOf = (actions: WorkbenchAction[]): number => {
+		const found = state.actionId ? actions.findIndex((action) => action.id === state.actionId) : -1;
+		return found >= 0 ? found : Math.max(0, Math.min(state.action, actions.length - 1));
+	};
+	const setAction = (index: number) => {
+		const actions = getActions();
+		if (!actions.length) return;
+		state.action = Math.max(0, Math.min(index, actions.length - 1));
+		state.actionId = actions[state.action]?.id;
+	};
 	const listRowHeight = options.compact && options.items.some((row) => row.description || row.suffix) ? 2 : 1;
 	const searchable = (row: SelectItem) => `${row.label} ${row.value} ${row.suffix ?? ""} ${row.description ?? ""} ${row.searchText ?? ""} ${row.tag ?? ""}`.toLowerCase();
 	const search = new Map(options.items.map((row) => [row.value, searchable(row)]));
@@ -149,7 +179,8 @@ export async function showWorkbench(ctx: CommandContext, options: Options): Prom
 				const muted = (text: string) => theme.fg("muted", text);
 				const accent = (text: string) => theme.fg("accent", text);
 				const actions = getActions();
-				state.action = Math.max(0, Math.min(state.action, actions.length - 1));
+				state.action = actionIndexOf(actions);
+				if (actions.length) state.actionId = actions[state.action]?.id;
 				const actionLines: string[] = [];
 				actionPositions = [];
 				let actionLine = "";
@@ -247,18 +278,31 @@ export async function showWorkbench(ctx: CommandContext, options: Options): Prom
 				}
 
 				for (const line of actionLines) add(line);
-				const actionKey = actions[state.action]?.key;
+				const actionKey = actions[actionIndexOf(actions)]?.key;
 				// A plain letter reads as text unless it is quoted, so keep the
 				// brackets: "r" is the key, "Ctrl+R" would be a different one.
-				const keyHint = actionKey ? ` · key "${String(actionKey)}"` : "";
+				const keyHint = actionKey ? `key "${String(actionKey)}"` : undefined;
 				const field = fields()[state.detail];
-				const filterHint = `filter: ${state.query || "type"} · Enter keep · Esc done`;
+				// Ordered by how badly a user needs it: ways out, the primary verb,
+				// then how to reach the action bar. Plain arrows are discoverable and
+				// go last, because a narrow terminal keeps only the head of this list.
+				// `|| "Esc"` is the last resort: an ultra-narrow drawer still fits one
+				// segment, and telling a list-focused user how the *action bar* works
+				// would be worse than saying nothing useful.
 				const hint = editing ? (editing.field.editor!.kind === "choice" ? "Space/←→ choose · Enter confirm · Esc cancel" : editing.replace ? "Type to replace · Enter use · Esc cancel" : "Enter use · Esc cancel")
-					: filtering ? filterHint
-					: state.focus === "actions" ? `←→ / ↑↓ move · Enter run · Esc return${keyHint}`
-					: options.onToggle ? (state.focus === "details" ? "Space toggle · Enter edit/confirm · ← list · Esc back" : "Space toggle · Enter confirm · → details · / filter · Ctrl+A all")
-					: state.focus === "details" ? `↑↓ ${field?.action ? "fields · Enter edit" : "scroll"} · Ctrl+K actions · Esc back`
-					: options.enterHint?.() ?? (options.compact ? "↑↓ move · Enter choose · / filter · Esc back" : `↑↓ move · Enter ${options.inspectOnEnter ? "details" : "open"} · / filter · Esc back`);
+					: filtering ? `filter: ${state.query || "type"} · Enter keep · Esc done`
+					: state.focus === "actions" ? `←→ / ↑↓ move · Enter run · Esc return${keyHint ? ` · ${keyHint}` : ""}`
+					: hintText([
+						state.focus === "details" ? "Esc back" : "Esc",
+						state.focus === "details"
+							? (field?.action ? "Enter edit" : "Enter use")
+							: (options.compact ? "Enter choose" : `Enter ${options.inspectOnEnter ? "details" : "open"}`),
+						getActions().length ? "Tab actions" : undefined,
+						"/ filter",
+						options.onToggle ? "Space toggle" : undefined,
+						options.onAll ? "Ctrl+A all" : undefined,
+						state.focus === "details" ? undefined : "↑↓ move",
+					], w) || "Esc";
 				add(muted(pending ? "Resolving metadata…" : hint));
 				add(border);
 				return lines;
@@ -307,7 +351,7 @@ export async function showWorkbench(ctx: CommandContext, options: Options): Prom
 				if (options.onAll && matchesKey(data, Key.ctrl("a"))) { options.onAll(visible()); refresh(); return; }
 				if (matchesKey(data, Key.enter) && filtering) { filtering = false; refresh(); return; }
 				if (matchesKey(data, Key.enter)) {
-					if (state.focus === "actions") runAction(getActions()[state.action]);
+					if (state.focus === "actions") runAction(getActions()[actionIndexOf(getActions())]);
 					else if (state.focus === "details") {
 						const field = fields()[state.detail], rendered = renderedFields[state.detail];
 						if (options.enterAction && !field?.editor && !field?.action) { runAction(getActions().find((action) => action.id === options.enterAction)); return; }
@@ -329,15 +373,15 @@ export async function showWorkbench(ctx: CommandContext, options: Options): Prom
 				if (state.focus === "actions") {
 					const count = getActions().length;
 					if (matchesKey(data, Key.left) || matchesKey(data, Key.right)) {
-						if (count) state.action = (state.action + (matchesKey(data, Key.left) ? -1 : 1) + count) % count;
+						if (count) setAction(actionIndexOf(getActions()) + (matchesKey(data, Key.left) ? -1 : 1));
 						refresh(); return;
 					}
-					if (home || end) { state.action = home ? 0 : Math.max(0, count - 1); refresh(); return; }
+					if (home || end) { setAction(home ? 0 : Math.max(0, count - 1)); refresh(); return; }
 					if (up || down) {
-						const position = actionPositions.find((item) => item.index === state.action);
+						const position = actionPositions.find((item) => item.index === actionIndexOf(getActions()));
 						const candidates = position ? actionPositions.filter((item) => item.row === position.row + (up ? -1 : 1)) : [];
 						if (!candidates.length) { leaveActions(); return; }
-						state.action = candidates.reduce((best, item) => Math.abs(item.column - position!.column) < Math.abs(best.column - position!.column) ? item : best).index;
+						setAction(candidates.reduce((best, item) => Math.abs(item.column - position!.column) < Math.abs(best.column - position!.column) ? item : best).index);
 						refresh(); return;
 					}
 				}
@@ -359,8 +403,13 @@ export async function showWorkbench(ctx: CommandContext, options: Options): Prom
 						}
 					} else if (state.focus === "list") {
 						const rows = visible(), at = rows.findIndex((row) => row.value === current()?.value);
-						if (((up && at <= 0) || (down && at >= rows.length - 1)) && enterActions()) return;
-						const next = home ? 0 : end ? rows.length - 1 : Math.max(0, Math.min(rows.length - 1, at + (up || pgUp ? -1 : 1) * (pgUp || pgDown ? pageSize : 1)));
+						// Wrap instead of hijacking the caret into the action bar: a
+						// list is a loop, and falling out of it on the last row made
+						// "keep pressing Down" a surprise mode change. Tab and Ctrl+K
+						// are the ways into the action bar.
+						if (!rows.length) return;
+						const step = up || pgUp ? -(pgUp || pgDown ? pageSize : 1) : pgDown ? pageSize : 1;
+						const next = home ? 0 : end ? rows.length - 1 : (at + step + rows.length) % rows.length;
 						setCurrent(rows[next]);
 					}
 					refresh(); return;

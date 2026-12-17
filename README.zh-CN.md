@@ -47,6 +47,9 @@ omp 是 `~/.omp/agent/`);要共用同一份数据,设置 `PI_CODING_AGENT_DIR`�
   保留 key、已选模型和自定义 metadata。只有确认模型页后才写文件；探测失败也留在
   模型页，可重试、手动加 ID 或返回，不用重走一遍。
 
+自定义端点的 provider 也可以不跟目录、只跟自己的端点：在 Settings 里开
+**Auto-sync from /v1/models**，关掉时选 **Stop auto-sync**。
+
 Key 支持直接粘贴、`$ENV_VAR`、`!command`，也可以留空。保存后直接打开新 provider
 的模型工作区。手动添加是一张表单：ID、上下文、输出上限、图像和 reasoning 同时
 显示、就地编辑，按任意顺序填写，**Add / Ctrl+S** 一次确认。自动值来自规则和默认值；
@@ -66,14 +69,15 @@ Key 支持直接粘贴、`$ENV_VAR`、`!command`，也可以留空。保存后�
 | 按键 | 操作 |
 | --- | --- |
 | 在列表中输入 | 过滤模型 |
-| `↑↓`、`PgUp/PgDn`、`Home/End` | 浏览模型，或移动详情字段 |
+| `↑↓`、`PgUp/PgDn`、`Home/End` | 在列表中浏览（到头会绕回另一端），或移动详情字段 |
 | 模型上 `→` | 查看 / 编辑详情，不改变勾选状态 |
 | 多选列表上 `Enter` | 确认已勾选项，不再用来切换或查看 |
 | 字段上 `Enter` | 就地编辑，不再弹出另一个窗口 |
-| 第一行按 `↑` / 最后一行按 `↓` | 进入底部操作栏，用方向键选择、`Enter` 执行 |
-| 非字段编辑时 `Ctrl+K` | 直接进入操作栏 |
-| `Tab` / `Shift+Tab` | 保留为可选的焦点切换方式 |
+| `Tab` / `Shift+Tab` | 在列表 → 详情 → 操作栏之间切换焦点；`Ctrl+K` 直达操作栏 |
 | `Esc` | 取消当前字段编辑；否则退回列表、清除过滤、返回上一级 |
+
+操作栏下方的提示会按宽度取舍：终端窄时优先保留能带你脱困的按键
+（`Esc`、`Enter`、`Tab actions`、`/ filter`），其余整段省略，而不是从中间截断。
 
 上下文和输出上限支持 `128000`、`128K`、`1M`；留空确认会恢复显示的默认值。
 选择项的默认值后标来源，其他选项标 `custom`，用 Space 或方向键切换，Enter 接受，
@@ -165,7 +169,7 @@ provider,粘贴一个 key,重复即可逐个添加。omp 把它们存在自己�
 | --- | --- |
 | `custom-providers.json` | 本扩展的 provider:`baseUrl`、`api`、`compat`,以及模型列表和各模型元数据。 |
 | `custom-providers-auth.json` | 它们的 API key,以 provider id 为键。删除 provider 会删条目,重命名会迁移。 |
-| `custom-provider-sync.json` | 哪些 provider 在跟踪 models.dev、镜像拥有哪些模型 id、哪些被用户抑制。只是记账。 |
+| `custom-provider-sync.json` | 哪些 provider 在镜像 models.dev 或自己的 `/v1/models`(看 `source` 字段)、每个镜像拥有哪些模型 id、哪些被用户抑制。只是记账。 |
 
 provider id 就是你输入的名字本身,`/model`、`/login` 和模型引用都用同一个字符串
 (`foo/model`,不是 `custom.foo/model`)。id 里永远不能有斜杠:omp 解析
@@ -178,6 +182,14 @@ provider id 就是你输入的名字本身,`/model`、`/login` 和模型引用�
 目录已下架的模型。你没勾选或后来删掉的模型不会被加回来,手动添加的模型
 也不受影响。想让它变回普通静态 provider,把 `custom-provider-sync.json`
 里对应条目(或整个文件)删掉即可。
+
+自定义端点也能这样镜像,只是来源换成它自己的模型列表。在 Settings 里开
+**Auto-sync from /v1/models** 即可:每次 omp 启动时扩展会请求 `GET /models`
+(在服务器根和 `/v1` 之间自动适配),补上端点后来新增的 id,并刷新它列出的
+模型的元数据。它从不删模型:网关的 `/models` 可能只对某个 key 生效,也可能是
+不完整的列表,删模型仍然交给 Discover 里明确勾选、确认的一次操作。开着自动同步
+时删掉的模型会被记住、不再加回来;拉取为空或失败时什么都不改;想关掉就选
+**Stop auto-sync**。
 
 ### 从老版本升级
 

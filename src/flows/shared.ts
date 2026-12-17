@@ -275,24 +275,3 @@ export async function addModelEntriesToProvider(
 	}
 	return saved ? fresh : [];
 }
-
-// The ollama style leaves a compat object with BOTH flags false; every other
-// style writes only supportsDeveloperRole. Keying on compat's presence alone
-// misreads plain OpenAI-compatible providers as Ollama.
-export function providerStyleOf(provider: unknown): ProviderStyle {
-	if (!provider || typeof provider !== "object") return "openai";
-	if ("api" in provider) {
-		const api = provider.api;
-		if (api === "anthropic-messages") return "anthropic";
-		if (api === "google-generative-ai") return "gemini";
-	}
-	if ("compat" in provider && provider.compat && typeof provider.compat === "object") {
-		const compat = provider.compat;
-		if ("supportsDeveloperRole" in compat && "supportsReasoningEffort" in compat) {
-			const developerRole = compat.supportsDeveloperRole;
-			const reasoningEffort = compat.supportsReasoningEffort;
-			if (developerRole === false && reasoningEffort === false) return "ollama";
-		}
-	}
-	return "openai";
-}

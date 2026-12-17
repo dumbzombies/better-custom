@@ -5,7 +5,7 @@ import { addProviderFlow } from "./src/flows/add.ts";
 import { editSingleProvider, editProviderConnection, providerConnectionDetails, renameProvider } from "./src/flows/edit.ts";
 import { migrateLegacyFlow } from "./src/flows/migrate.ts";
 import { deleteProviderFlow } from "./src/flows/shared.ts";
-import { managedProvider, describeSyncResult, syncAllManaged } from "./src/modelsdev-sync.ts";
+import { managedProvider, managedSourceLabel, describeSyncResult, syncAllManaged } from "./src/modelsdev-sync.ts";
 import { bindRegistrationApi, drainRegistrationErrors, refreshRegistrations } from "./src/registration.ts";
 import { showWorkbench, workbenchState } from "./src/ui/workbench.ts";
 
@@ -55,11 +55,11 @@ export default function customProviderWizard(pi: ExtensionAPI) {
 					const count = Array.isArray(provider.models) ? provider.models.length : 0;
 					const managed = managedProvider(id);
 					return {
-						value: id, label: id, description: `${count} models · ${provider.api ?? "API not set"}`, tag: managed ? "catalog sync" : "static",
+						value: id, label: id, description: `${count} models · ${provider.api ?? "API not set"}`, tag: managed ? "sync" : "static",
 						searchText: `${id} ${provider.baseUrl ?? ""} ${provider.api ?? ""}`,
 						details: [
 							...providerConnectionDetails(id, provider),
-							...(managed ? [{ title: "Catalog sync", lines: [`models.dev/${managed.modelsDevProviderId} · at session start`] }] : []),
+							...(managed ? [{ title: "Model sync", lines: [`${managedSourceLabel(managed)} · at session start`] }] : []),
 						],
 					};
 				});
@@ -74,7 +74,7 @@ export default function customProviderWizard(pi: ExtensionAPI) {
 						const managed = managedProvider(row.value);
 						row.details = [
 							...providerConnectionDetails(row.value, updated, providers[row.value]),
-							...(managed ? [{ title: "Catalog sync", lines: [`models.dev/${managed.modelsDevProviderId} · at session start`] }] : []),
+							...(managed ? [{ title: "Model sync", lines: [`${managedSourceLabel(managed)} · at session start`] }] : []),
 						];
 						row.searchText = `${row.value} ${updated.baseUrl ?? ""} ${updated.api ?? ""}`;
 					},
@@ -103,7 +103,9 @@ export default function customProviderWizard(pi: ExtensionAPI) {
 		},
 	});
 
-	// Background catalog synchronization remains independent of the UI.
+	// Background model synchronization remains independent of the UI. Endpoint
+	// entries are refreshed from their own /v1/models here too, so the wording
+	// below must stay source-neutral (catalog mirrors are only one case).
 	pi.on("session_start", (_event, ctx) => {
 		void (async () => {
 			try {
@@ -111,7 +113,7 @@ export default function customProviderWizard(pi: ExtensionAPI) {
 				refreshRegistrations();
 				if (!changed.length) return;
 				const summary = changed.map(({ providerId, result }) => `${providerId}: ${describeSyncResult(result)}`).join("; ");
-				ctx.ui.notify(`models.dev sync — ${summary}`, "info");
+				ctx.ui.notify(`Model sync — ${summary}`, "info");
 			} catch { /* Best-effort, never block session startup. */ }
 		})();
 	});

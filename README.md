@@ -56,6 +56,10 @@ Choose **+ Add provider** (or press `a`), then:
   the model step is confirmed. Discovery failures stay on that page, so you can
   retry, add IDs or go Back without restarting.
 
+A custom-endpoint provider can also track its own endpoint instead of a catalog:
+Settings → **Auto-sync from /v1/models** enables that, and **Stop auto-sync**
+turns it off again.
+
 Keys may be pasted, referenced as `$ENV_VAR`, supplied by `!command`, or left
 empty for keyless endpoints. A saved provider opens directly into its workspace.
 Manual add is one form: model ID(s), context, output limit, images and reasoning
@@ -79,14 +83,16 @@ there are unsaved edits; buttons wrap instead of being hidden on narrow terminal
 | Key | Action |
 | --- | --- |
 | Type in the list | Filter models |
-| `↑↓`, `PgUp/PgDn`, `Home/End` | Browse models or navigate inspector fields |
+| `↑↓`, `PgUp/PgDn`, `Home/End` | Browse the list (wraps at either end) or navigate inspector fields |
 | `→` on a model | Inspect/edit without changing selection |
 | `Enter` in a selection list | Confirm checked models; never toggle a row |
 | `Enter` on an editable field | Edit directly in the inspector, without another popup |
-| `↑` on the first row / `↓` on the last | Enter the action bar; use arrows and `Enter` to run |
-| `Ctrl+K` outside a field edit | Jump directly to the action bar |
-| `Tab` / `Shift+Tab` | Optional alternate focus navigation |
+| `Tab` / `Shift+Tab` | Move the focus list → inspector → action bar, or jump straight there with `Ctrl+K` |
 | `Esc` | Cancel the current field edit; otherwise return to the list, clear its filter, then go back |
+
+The hint line under the action bar is width-aware: on a narrow terminal it keeps
+the keys you need to get unstuck (`Esc`, `Enter`, `Tab actions`, `/ filter`) and
+drops the rest rather than truncating them mid-word.
 
 Context/output limits accept `128000`, `128K` and `1M`. Empty input restores the
 displayed source default. Choices mark their default value with its source;
@@ -135,8 +141,8 @@ Price editors in Add, Discover and the saved-model inspector expose input,
 output, cache-read and cache-write rates in **USD per 1M tokens**. Explicit `0`
 means free; blank restores that rate's default. For custom pricing, input and
 output must both be configured; optional cache rates default to `0`. Invalid or
-negative rates stay inline and cannot be saved. Saved metadata does not invent
-provenance that the store never recorded. Header values and full API keys are
+negative rates stay inline and cannot be saved. The inspector only shows source
+labels that were actually recorded in the store. Header values and full API keys are
 never shown in inspectors.
 
 ### Review discovery
@@ -202,7 +208,7 @@ injected into omp with `pi.registerProvider()`, so it shows up in `/model` and
 | --- | --- |
 | `custom-providers.json` | This extension's providers: `baseUrl`, `api`, `compat`, and the model list with each model's metadata. |
 | `custom-providers-auth.json` | Their API keys, keyed by provider id. Deleting a provider removes its entry; renaming moves it. |
-| `custom-provider-sync.json` | Which providers track models.dev, which model ids that mirror owns, and which the user suppressed. Only bookkeeping. |
+| `custom-provider-sync.json` | Which providers mirror models.dev or their own `/v1/models` endpoint (the `source` field says which), which model ids each mirror owns, and which the user suppressed. Only bookkeeping. |
 
 A provider id is exactly the name you type, and `/model`, `/login` and model
 references all use that same string (`foo/model`, not `custom.foo/model`). A
@@ -218,6 +224,16 @@ metadata and prices are refreshed, and models the catalog dropped are removed.
 Models you deselected or deleted are never re-added, and hand-added models are
 left alone. Delete a provider's entry from `custom-provider-sync.json` (or the
 whole file) to freeze it into a plain static provider.
+
+A custom endpoint can be mirrored the same way, from its own model list instead
+of a catalog. Turn it on with Settings → **Auto-sync from /v1/models**; at every
+omp start the extension fetches `GET /models` (adapting between the server root
+and `/v1`), adds ids that are missing, and refreshes metadata for the models it
+lists. It never removes a model: a gateway's `/models` can be scoped to
+one key or return a partial list, so removal stays an explicit, reviewed
+**Discover** action. Models you deleted while auto-sync was on are remembered
+and never re-added, an empty or failed fetch changes nothing, and **Stop
+auto-sync** turns the mirror off.
 
 ### Coming from an older version
 
