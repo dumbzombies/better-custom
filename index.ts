@@ -5,7 +5,7 @@ import { addProviderFlow } from "./src/flows/add.ts";
 import { editSingleProvider, editProviderConnection, providerConnectionDetails, renameProvider } from "./src/flows/edit.ts";
 import { migrateLegacyFlow } from "./src/flows/migrate.ts";
 import { deleteProviderFlow } from "./src/flows/shared.ts";
-import { managedProvider, managedSourceLabel, describeSyncResult, syncAllManaged } from "./src/modelsdev-sync.ts";
+import { managedProvider, managedProviderIds, managedSourceLabel, describeSyncResult, syncAllManaged, syncManaged } from "./src/modelsdev-sync.ts";
 import { bindRegistrationApi, drainRegistrationErrors, refreshRegistrations } from "./src/registration.ts";
 import { showWorkbench, workbenchState } from "./src/ui/workbench.ts";
 
@@ -99,6 +99,43 @@ export default function customProviderWizard(pi: ExtensionAPI) {
 					} else if (choice.action === "migrate") await migrateLegacyFlow(ctx);
 					else if (choice.value) await editSingleProvider(ctx, choice.value);
 				} catch (error) { ctx.ui.notify(`Could not complete this action: ${String(error)}`, "error"); }
+			}
+		},
+	});
+
+	pi.registerCommand("model-sync", {
+		description: "Re-sync model lists for providers with auto-sync on",
+		getArgumentCompletions: (prefix) => {
+			const wanted = prefix.trim().toLowerCase();
+			const items = ["all", ...managedProviderIds()].filter((id) => id.toLowerCase().startsWith(wanted));
+			if (!items.length) return null;
+			return items.map((id) => {
+				const managed = id === "all" ? undefined : managedProvider(id);
+				return {
+					value: id,
+					label: id,
+					description: id === "all" ? "every provider with auto-sync on" : managed ? managedSourceLabel(managed) : "auto-sync",
+				};
+			});
+		},
+		handler: async (args, ctx) => {
+			const requested = args.trim().split(/\s+/).filter(Boolean);
+			const wantsAll = !requested.length || requested.some((id) => id.toLowerCase() === "all");
+			const targets = wantsAll ? managedProviderIds() : [...new Set(requested)];
+			if (!targets.length) {
+				ctx.ui.notify("No providers have auto-sync on. Enable it per provider in Settings → Auto-sync from /v1/models.", "info");
+				return;
+			}
+			ctx.ui.notify(`Model sync — syncing ${targets.join(", ")}`, "info");
+			const outcomes = await syncManaged(wantsAll ? undefined : targets);
+			refreshRegistrations();
+			for (const { providerId, result, error } of outcomes) {
+				if (error) {
+					ctx.ui.notify(`Model sync · ${providerId}: ${error}`, "warning");
+					continue;
+				}
+				const summary = result ? describeSyncResult(result) : "";
+				ctx.ui.notify(summary ? `Model sync · ${providerId}: ${summary}` : `Model sync · ${providerId}: up to date`, "info");
 			}
 		},
 	});

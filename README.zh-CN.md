@@ -191,6 +191,16 @@ provider id 就是你输入的名字本身,`/model`、`/login` 和模型引用�
 时删掉的模型会被记住、不再加回来;拉取为空或失败时什么都不改;想关掉就选
 **Stop auto-sync**。
 
+#### 手动同步
+
+要立刻重新同步,不用等下次会话启动,运行 `/model-sync` 即可。它只管开着自动同步的
+provider(目录镜像,以及开了 **Auto-sync from /v1/models** 的端点);静态 provider
+不会被碰,仍走 Discover 里明确勾选、确认的流程。不带参数同步全部自动同步 provider,
+也可以传 provider id —— `all` 也认 —— 补全会列出这些 id。每个 provider 单独一行:
+改了什么(`added 2, updated 1`)、`up to date`,或者失败原因(端点不可达、列表为空、
+目录不可用);会话启动时的后台同步是静默的,这里失败会明确报出来。有改动的 provider
+会重新注册,`/model` 立刻就能看到新列表。
+
 ### 从老版本升级
 
 2.0 之前扩展写的是 pi 的 `models.json` / `auth.json`。如果里面还有条目,

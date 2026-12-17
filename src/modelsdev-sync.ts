@@ -70,6 +70,10 @@ export function managedProvider(providerId: string): ManagedProvider | undefined
 	return loadSyncState().autoUpdate?.[providerId];
 }
 
+export function managedProviderIds(): string[] {
+	return Object.keys(loadSyncState().autoUpdate ?? {}).sort();
+}
+
 // Start mirroring a catalog provider. `selectedIds` is what the user kept in
 // the picker (those become the mirror's own models); every other catalog id is
 // recorded as suppressed so a later sync won't add what they deselected.
@@ -140,9 +144,9 @@ export function suppressModels(providerId: string, modelIds: string[]): void {
 export type SyncResult = { added: number; updated: number; removed: number };
 
 // One provider's sync. Returns null when the provider isn't mirrored (or has
-// disappeared). The catalog path throws when the catalog can't be reached so
-// callers can decide how loud to be; the endpoint path returns null instead,
-// because an unreachable gateway is routine (offline, key without /models).
+// disappeared). Both source paths throw when they cannot read a usable listing
+// (catalog unreachable/empty, gateway unreachable/no baseUrl/empty): the boot
+// hook swallows every failure, so only a manual run needs them to surface.
 export async function syncProvider(providerId: string): Promise<SyncResult | null> {
 	const managed = managedProvider(providerId);
 	if (!managed) return null;
@@ -165,7 +169,9 @@ async function syncFromCatalog(providerId: string, managed: ManagedProvider, cat
 	const { infoById: catalog } = await fetchModelMetadata([], { catalogProviderId, requireLiveCatalog: true });
 	// An empty catalog is a broken lookup, not a provider with no models.
 	// Without this guard the removal pass would wipe every mirrored model.
-	if (!catalog.size) return null;
+	// Throwing (rather than returning null) lets a manual run explain itself;
+	// the boot hook swallows it.
+	if (!catalog.size) throw new Error("models.dev returned an empty catalog");
 	// Re-read after the network round-trip: the user may have suppressed models
 	// or deleted the provider while the catalog was in flight, and writing the
 	// pre-fetch copy back would resurrect every suppression made meanwhile.
@@ -236,7 +242,9 @@ async function syncFromEndpoint(providerId: string): Promise<SyncResult | null> 
 	// model-probe normalizes the base URL and adapts the listing path, but it
 	// still needs one to probe.
 	const baseUrl = typeof provider.baseUrl === "string" ? provider.baseUrl.trim() : "";
-	if (!baseUrl) return null;
+	// Throws instead of returning null: the boot hook swallows it, but a manual
+	// run must be able to say why nothing synced.
+	if (!baseUrl) throw new Error("no baseUrl to read /models from");
 
 	const key = apiKeyFromProvider(providerId, provider);
 	const apiKey = resolveApiKeyForProbe(key.mode, key.value);
@@ -257,10 +265,11 @@ async function syncFromEndpoint(providerId: string): Promise<SyncResult | null> 
 		});
 		probedIds = probed.ids;
 		probedInfo = probed.infoById;
-	} catch {
-		// Aborted or unreachable — same contract as the catalog path: try again
-		// next session rather than failing startup.
-		return null;
+	} catch (error) {
+		// Aborted or unreachable — same contract as the catalog path: throw so a
+		// manual run can report it, while the boot hook swallows it and tries
+		// again next session.
+		throw new Error(`could not read /models: ${error instanceof Error ? error.message : String(error)}`);
 	}
 
 	// Re-read after the network round-trip for the same reason the catalog path
@@ -269,8 +278,9 @@ async function syncFromEndpoint(providerId: string): Promise<SyncResult | null> 
 	const freshManaged = managedProvider(providerId);
 	if (!freshManaged || freshManaged.source !== "endpoint") return null;
 	// An empty listing is a probe that returned nothing useful (wrong path, key
-	// without access), not a gateway with zero models.
-	if (probedIds.length === 0) return null;
+	// without access), not a gateway with zero models. Throw so a manual run
+	// can report it; boot swallows it.
+	if (probedIds.length === 0) throw new Error("/models returned no models");
 	// The provider itself may have been deleted or edited meanwhile, so write
 	// into the current store rather than the snapshot we probed with.
 	const freshConfig = loadModelsConfig();
@@ -343,4 +353,29 @@ export function describeSyncResult(result: SyncResult): string {
 	if (result.updated > 0) parts.push(`updated ${result.updated}`);
 	if (result.removed > 0) parts.push(`removed ${result.removed}`);
 	return parts.join(", ");
+}
+
+export type SyncOutcome = { providerId: string; result?: SyncResult; error?: string };
+
+// The loud twin of syncAllManaged: boot swallows per-provider failures (startup
+// must never be noisy), but a typed command has a user waiting on the answer and
+// has to report what failed and why.
+export async function syncManaged(providerIds?: string[]): Promise<SyncOutcome[]> {
+	const ids = providerIds?.length ? [...new Set(providerIds)] : managedProviderIds();
+	const outcomes: SyncOutcome[] = [];
+	for (const providerId of ids) {
+		if (!managedProvider(providerId)) {
+			outcomes.push({ providerId, error: "auto-sync is off for this provider — enable it in Settings, or use Discover" });
+			continue;
+		}
+		try {
+			const result = await syncProvider(providerId);
+			// null here means the mirror or provider disappeared mid-run; say so instead of
+			// reporting "up to date", which would be a lie.
+			outcomes.push(result ? { providerId, result } : { providerId, error: "nothing synced — the provider or its mirror state changed while running" });
+		} catch (error) {
+			outcomes.push({ providerId, error: error instanceof Error ? error.message : String(error) });
+		}
+	}
+	return outcomes;
 }

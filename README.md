@@ -235,6 +235,19 @@ one key or return a partial list, so removal stays an explicit, reviewed
 and never re-added, an empty or failed fetch changes nothing, and **Stop
 auto-sync** turns the mirror off.
 
+#### Manual sync
+
+Run `/model-sync` to re-run the sync now instead of waiting for the next session
+start. It covers only providers with auto-sync on (catalog mirrors and
+endpoints with **Auto-sync from /v1/models**); static providers are left
+untouched and keep using the reviewed **Discover** action. No argument syncs
+every auto-synced provider, or pass provider ids — `all` is accepted explicitly
+— and completion offers those ids. Each provider gets its own line: the change
+(`added 2, updated 1`), `up to date`, or the reason it failed (unreachable
+endpoint, empty listing, catalog unavailable); unlike the silent background
+sync at session start, failures are reported loudly. Every changed provider is
+re-registered, so `/model` sees the new list immediately.
+
 ### Coming from an older version
 
 Versions before 2.0 wrote into pi's `models.json` and `auth.json`. If entries
