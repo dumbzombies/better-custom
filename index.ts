@@ -1,3 +1,6 @@
+// First on purpose: it sets MODEL_PROBE_TIMEOUT_MS before model-probe (reached
+// through the imports below) is evaluated. See src/probe-timeout.ts.
+import "./src/probe-timeout.ts";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Key } from "./vendor/pi-tui/index.ts";
 import { loadModelsConfig, normalizeStoreIds, readLegacyProviders, STORE_PATH, type StoreMigration } from "./src/config.ts";

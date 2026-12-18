@@ -269,6 +269,11 @@ not belong there and this extension never writes to it.
 
 - **Offline is fine.** Probing, catalog lookups and the background sync all
   fail soft — you can add models by hand with no network at all.
+- **Slow gateways.** model-probe aborts a request after 4 s of silence, which a
+  cold DNS lookup or a queued upstream can exceed even though the endpoint
+  answers. The extension raises that budget to 15 s at load; set
+  `MODEL_PROBE_TIMEOUT_MS` before starting omp to pick another value (it must be
+  50–120000 and is read only at startup).
 - **Keys are write-only.** Stored keys are never read back into a prompt.
 - **Changing files by hand is safe.** Edit `custom-providers.json` and run
   `/reload`: the extension re-registers everything from the store.
