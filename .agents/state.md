@@ -7,61 +7,73 @@ Providers are maintained either by hand, by a models.dev catalog mirror, or by a
 opt-in mirror of the provider's own `/v1/models`.
 
 ## Progress
-Shipped as **3.2.0**, committed at `fdb20e5`, installed with
+Shipped as **3.3.0**, committed at `48b849f`, pushed to `fork`, installed with
 `omp plugin install ~/projects/better-custom`. Tree is clean.
 
-- **Endpoint model sync.** Settings → `Auto-sync from /v1/models`, off with
-  `Stop auto-sync`. Each session start fetches the gateway's `/models`
-  (model-probe adapts the mount path), adds ids the store lacks, and refreshes
-  metadata for the ones it lists. Additive only: a gateway list can be key-scoped
-  or partial, so removal stays the reviewed Discover action and deletions are
-  remembered via `suppressModels`. Empty or failed fetches are no-ops; the probe
-  is capped at 45 s.
-- **`/model-sync` command (new).** Re-runs the sync immediately for providers
-  with auto-sync on (catalog mirrors and endpoint mirrors); static providers are
-  refused with a pointer to Discover. Arguments: none or `all` = every opted-in
-  provider, or specific ids (deduped); argument completion offers the ids.
-  Reports one line per provider — what changed, `up to date`, or the error.
-  Calls `refreshRegistrations()` afterwards.
-- **Loud vs quiet sync.** `syncManaged(providerIds?)` returns
-  `SyncOutcome[]` (`{ providerId; result?; error? }`) and is the loud twin of
-  `syncAllManaged()` (the boot hook still swallows everything). To make a manual
-  run explainable, the sync sources now throw on empty catalog / missing baseUrl
-  / failed probe / empty `/models`; they still return null for a vanished
-  provider or a mirror whose state changed mid-run. `managedProviderIds()` is the
-  sorted list of opted-in ids.
+- **Endpoint sync now removes delisted models (3.3.0).** `syncFromEndpoint`
+  splices models that the mirror owns (`ownedIds`) but `/models` no longer
+  lists, so a stored list cannot accumulate stale rows. Hand-added models were
+  never owned and stay. Removal is not sticky: if the gateway lists the id
+  again, the next sync re-adds it; only `suppressed` (set by an explicit user
+  delete) is permanent. `ownedIds` is now the listing minus suppressed, not a
+  monotonically growing history.
+- **Enabling the toggle seeds ownership.** Settings → **Auto-sync from
+  /v1/models** calls `markEndpointManaged(providerId, storedIds)` with the
+  provider's current model list, so models that vanish after enabling are
+  pruned. `markEndpointManaged` also writes `ownsList: true`.
+- **Legacy endpoint entries adopt once.** `ManagedProvider.ownsList` is absent on
+  entries written before 3.3.0; the first endpoint sync then takes the whole
+  stored list as owned and sets the flag. Consequence: models hand-added before
+  the upgrade become mirror-owned and can be pruned — accepted, since the user
+  asked for stale removal.
+- **Endpoint model sync** (3.1.0, still true otherwise). Each session start
+  fetches the gateway's `/models` (model-probe adapts the mount path), refreshes
+  metadata for what it lists, and prunes what it stopped listing. Empty or
+  failed fetches are still no-ops (empty throws, boot swallows); the probe is
+  capped at 45 s.
+- **`/model-sync`** re-runs the sync immediately for providers with auto-sync on
+  (catalog mirrors and endpoint mirrors); static providers are refused with a
+  pointer to Discover. Arguments: none or `all`, or specific ids; argument
+  completion offers the ids. Reports one line per provider — what changed
+  (now including `removed N`), `up to date`, or the error. Calls
+  `refreshRegistrations()` afterwards.
+- **Loud vs quiet sync.** `syncManaged(providerIds?)` returns `SyncOutcome[]`
+  (`{ providerId; result?; error? }`) and is the loud twin of `syncAllManaged()`
+  (the boot hook still swallows everything). Sync sources throw on empty
+  catalog / missing baseUrl / failed probe / empty `/models`; they still return
+  null for a vanished provider or a mirror whose state changed mid-run.
 - **Sync state shape.** `custom-provider-sync.json` entries carry
-  `source: "models.dev" | "endpoint"` (absent = models.dev, so old files need no
-  migration); `modelsDevProviderId` is optional and catalog-only. `syncProvider`
-  dispatches to `syncFromEndpoint` / `syncFromCatalog`, `managedSourceLabel` is
-  the only renderer of a mirror's origin.
+  `source: "models.dev" | "endpoint"` (absent = models.dev), optional
+  `modelsDevProviderId` (catalog-only), `ownedIds`, `suppressed`, and
+  `ownsList` (endpoint-only). `syncProvider` dispatches to
+  `syncFromEndpoint` / `syncFromCatalog`; `managedSourceLabel` is the only
+  renderer of a mirror's origin.
 - **`providerStyleOf` lives in `src/model-entry.ts`** (was `flows/shared.ts`), so
   `modelsdev-sync.ts` can read the `ollama` style without closing the import
   cycle through `shared.ts`.
 - **UI copy is source-aware.** `settingsSections()` in `src/flows/edit.ts` owns
-  the "Model list" line for catalog / endpoint / static; the provider list tag is
+  the "Model list" line for catalog / endpoint / static (the endpoint line now
+  says delisted models are removed and that the list at enable time belongs to
+  the mirror); the enable confirmation says the same; the provider list tag is
   `sync` vs `static`, with a `Model sync` detail section and `Model sync — …`
   boot notification.
 - **Workbench navigation.** Lists wrap at both ends; the action bar is reached
   with `Tab` or `Ctrl+K` only. The action cursor follows `WorkbenchState.actionId`
-  instead of an index, so re-entering a page cannot land on a different,
-  destructive action. Hints are ranked, width-aware segments (`hintText()`), and
-  each context owns its own hint down to a ~10-column drawer.
-- **Docs.** README / README.zh-CN cover the auto-sync toggle and additive
-  semantics, the `custom-provider-sync.json` `source` field, the
-  `#### Manual sync` subsection for `/model-sync`, and the corrected keyboard
-  table (wrap, `Tab`/`Ctrl+K`, width-aware hints).
+  instead of an index. Hints are ranked, width-aware segments (`hintText()`),
+  and each context owns its own hint down to a ~10-column drawer.
+- **Docs.** README / README.zh-CN cover the auto-sync toggle, the removing
+  semantics plus legacy adoption, the `custom-provider-sync.json` fields (incl.
+  `ownsList`), the `#### Manual sync` subsection for `/model-sync`, and the
+  corrected keyboard table.
 
-Verified: `npm run check` passes. Throwaway probes (since removed) drove the real
-workbench at 40/58/70/100/24/14/10 columns, the real Settings page through
-enable → re-enter → disable, a two-action-list cursor case, picker Space/Enter,
-and the sync engine against a local fake gateway (add / refresh / suppression /
-empty list / unreachable / legacy routing). The `model-sync` handler was run
-through the real `index.ts` registration with a fake ExtensionAPI: added,
-unreachable-warning, static-refused, up-to-date, `all`, completions, and the
-empty opt-in set message. A scratch `PI_CODING_AGENT_DIR` boot synced on session
-start and was a no-op on the second boot. Live one-shots answered `OK` for both
-`vibe/deepseek-v4.1-flash-1017` and the custom `kilo/kilo-auto/free`.
+Verified (2026-12-18): `npm run check` passes. A throwaway probe (since
+removed) run against a local fake gateway proved prune of a delisted id,
+survival of a hand-added model, one-time adoption of a legacy `ownedIds`-only
+entry, re-add when the gateway lists the id again, and an empty listing still
+throwing without touching models. A scratch `PI_CODING_AGENT_DIR` boot of real
+`omp` pruned `stale` from a legacy endpoint entry and set `ownsList`; a second
+boot with `suppressed: ["b"]` left the list unchanged. `omp plugin list` reports
+`better-custom-provider@3.3.0`.
 
 ## Blockers
 None.
