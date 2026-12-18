@@ -222,7 +222,7 @@ function settingsSections(providerId: string, provider: unknown, defaults: unkno
 	const line = !managed
 		? "Static model list. Enable auto-sync to follow the endpoint's /v1/models at session start."
 		: endpoint
-			? "Syncs /v1/models at session start: new models are added and metadata refreshed. Removal stays a reviewed Discover action."
+			? "Syncs /v1/models at session start: new models are added, metadata refreshed, and models it stops listing are removed. The list at enable time belongs to the mirror; models you add by hand afterwards stay."
 			// managedSourceLabel keeps a catalog entry with no id readable.
 			: `Mirrors ${managedSourceLabel(managed)} at session start. Catalog sync can replace model metadata.`;
 	return [...providerConnectionDetails(providerId, provider, defaults, false), { title: "Model list", lines: [line] }];
@@ -267,9 +267,12 @@ async function providerSettings(ctx: CommandContext, providerId: string): Promis
 				continue;
 			}
 			const confirmed = await panelConfirm(ctx, "Enable auto-sync?",
-				`At every session start, "${providerId}" reads the provider's /v1/models. Models the endpoint lists but the stored list lacks are added (ids you deleted stay deleted), metadata is refreshed from the endpoint, and no model is ever removed. Changes are written without review.`);
+				`At every session start, "${providerId}" reads the provider's /v1/models. Models it lists but the stored list lacks are added, metadata is refreshed from it, and models it stops listing are removed (ids you deleted stay deleted). Changes are written without review.`);
 			if (confirmed) {
-				markEndpointManaged(providerId);
+				// Hand the current list to the mirror: the endpoint becomes the
+				// source of truth, so a model it drops must not linger.
+				const storedIds = (Array.isArray(provider.models) ? provider.models : []).map(modelIdOf).filter(Boolean);
+				markEndpointManaged(providerId, storedIds);
 				try {
 					const result = await syncProvider(providerId);
 					const summary = result ? describeSyncResult(result) : "";

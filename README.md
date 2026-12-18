@@ -228,12 +228,18 @@ whole file) to freeze it into a plain static provider.
 A custom endpoint can be mirrored the same way, from its own model list instead
 of a catalog. Turn it on with Settings → **Auto-sync from /v1/models**; at every
 omp start the extension fetches `GET /models` (adapting between the server root
-and `/v1`), adds ids that are missing, and refreshes metadata for the models it
-lists. It never removes a model: a gateway's `/models` can be scoped to
-one key or return a partial list, so removal stays an explicit, reviewed
-**Discover** action. Models you deleted while auto-sync was on are remembered
-and never re-added, an empty or failed fetch changes nothing, and **Stop
-auto-sync** turns the mirror off.
+and `/v1`), adds ids that are missing, refreshes metadata for the models it
+lists, and removes models the endpoint no longer lists. That keeps the stored
+list matching the gateway instead of accumulating stale entries. Enabling the
+toggle hands the provider's current model list to the mirror, so models that
+disappear from `/models` from then on are removed; models you add by hand
+*after* enabling are not mirror-owned and stay. Models you delete explicitly
+while auto-sync is on are remembered and never re-added, an empty or failed
+fetch changes nothing, and **Stop auto-sync** turns the mirror off and freezes
+the list as it stands. A model removed because the endpoint delisted it is not
+sticky: if the gateway lists it again, the next sync adds it back. An endpoint
+mirror enabled by an older version adopts the stored list on its first sync with
+this one, so rows that predate the toggle can be pruned too.
 
 #### Manual sync
 

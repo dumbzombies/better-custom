@@ -7,16 +7,21 @@
 //   longer lists.
 //
 //   endpoint — the provider's own GET /v1/models (model-probe adapts the path
-//   to wherever /models is actually mounted), probed at session start. This
-//   sync is additive only: it adds models the gateway now lists and refreshes
-//   their metadata, but never removes anything. A gateway's /models is often
-//   key-scoped or partial, so an id missing from the list means "not visible to
-//   this key", not "gone"; deletion stays an explicit, reviewed action.
+//   to wherever /models is actually mounted), probed at session start. The
+//   listing is authoritative for the ids the mirror owns: it adds what the
+//   gateway now lists, refreshes metadata, and removes owned ids the gateway
+//   stopped listing, so a delisted model cannot linger forever. Hand-added
+//   models are never touched. A removal here is not sticky: if the gateway
+//   lists the id again, the next sync adds it back (only `suppressed` is
+//   permanent, and that is set by an explicit user deletion). Entries written
+//   before removal existed adopt the stored list on their first sync
+//   (`ownsList`), otherwise rows that predate the toggle could never be pruned.
 //
 // Two sets of ids keep both sources safe:
 //
-//   ownedIds   — model ids the mirror added for this provider. Only catalog
-//                ids are ever removed by a sync, so hand-added models survive.
+//   ownedIds   — model ids the mirror added for this provider. A sync removes
+//                these when the source stops listing them; hand-added models
+//                were never owned, so they survive.
 //   suppressed — ids the user deselected when adding the provider, or deleted
 //                afterwards. Never re-added, so a sync can't resurrect a model
 //                the user got rid of.
@@ -39,10 +44,17 @@ export type ManagedProvider = {
 	source?: "models.dev" | "endpoint";
 	/** models.dev catalog provider id this provider mirrors (source "models.dev" only). */
 	modelsDevProviderId?: string;
-	/** Ids a sync added for this provider. The catalog path removes these when the catalog drops them; endpoint mirrors keep them. */
+	/** Ids a sync added for this provider. Either path removes these when its source stops listing them. */
 	ownedIds: string[];
 	/** Ids the user removed on purpose; never re-added. */
 	suppressed: string[];
+	/**
+	 * Endpoint mirrors only. Absent on entries written before endpoint sync
+	 * removed anything; those owned just the ids they had added, so stale rows
+	 * from before the toggle could never be pruned. Read as "not yet adopted":
+	 * the next endpoint sync takes the stored list as owned and writes this.
+	 */
+	ownsList?: boolean;
 };
 
 type SyncState = { autoUpdate?: Record<string, ManagedProvider> };
@@ -100,10 +112,15 @@ export function markManaged(
 // entry: a provider is mirrored from one source at a time, and carrying a
 // stale modelsDevProviderId into an endpoint entry would let the catalog path
 // act on it.
-export function markEndpointManaged(providerId: string, addedIds: string[] = []): void {
+//
+// `ownedIds` is the model list the provider has right now. Enabling the mirror
+// means the endpoint becomes the source of truth, so the stored list is handed
+// to it: ids the endpoint stops listing get removed instead of lingering as
+// stale rows. Callers that enable without a stored list pass nothing.
+export function markEndpointManaged(providerId: string, ownedIds: string[] = []): void {
 	const state = loadSyncState();
 	state.autoUpdate ||= {};
-	state.autoUpdate[providerId] = { source: "endpoint", ownedIds: [...new Set(addedIds)], suppressed: [] };
+	state.autoUpdate[providerId] = { source: "endpoint", ownedIds: [...new Set(ownedIds)], suppressed: [], ownsList: true };
 	saveSyncState(state);
 }
 
@@ -230,8 +247,8 @@ async function syncFromCatalog(providerId: string, managed: ManagedProvider, cat
 	return result;
 }
 
-// Endpoint mirror: the gateway's own /models listing. Additive only — see the
-// header for why a missing id is not evidence of deletion.
+// Endpoint mirror: the gateway's own /models listing. Authoritative for the
+// ids this mirror owns — it adds, refreshes and removes. See the header.
 async function syncFromEndpoint(providerId: string): Promise<SyncResult | null> {
 	const config = loadModelsConfig();
 	const provider = config.providers?.[providerId];
@@ -292,8 +309,28 @@ async function syncFromEndpoint(providerId: string): Promise<SyncResult | null> 
 
 	const suppressed = new Set(freshManaged.suppressed);
 	const models: unknown[] = Array.isArray(freshProvider.models) ? freshProvider.models : [];
+	// Entries written before endpoint sync removed anything owned only the ids
+	// they had added, so a model that was already stored when the toggle was
+	// turned on could never be pruned. Adopt the stored list once: from here on
+	// the endpoint is the source of truth and its delistings are honoured.
+	if (!freshManaged.ownsList) {
+		freshManaged.ownedIds = [...new Set([...freshManaged.ownedIds, ...models.map(modelIdOf).filter(Boolean)])];
+		freshManaged.ownsList = true;
+	}
+	const owned = new Set(freshManaged.ownedIds);
+	const listed = new Set(probedIds);
 	const result: SyncResult = { added: 0, updated: 0, removed: 0 };
 	const addedIds: string[] = [];
+
+	// Remove owned models the gateway stopped listing. Hand-added models were
+	// never owned, so they stay. A model the user deleted explicitly is already
+	// in `suppressed` and out of `owned`, so this can't touch it.
+	for (let i = models.length - 1; i >= 0; i--) {
+		const id = modelIdOf(models[i]);
+		if (!id || !owned.has(id) || listed.has(id) || suppressed.has(id)) continue;
+		models.splice(i, 1);
+		result.removed++;
+	}
 
 	for (const id of probedIds) {
 		if (suppressed.has(id)) continue;
@@ -317,12 +354,13 @@ async function syncFromEndpoint(providerId: string): Promise<SyncResult | null> 
 	}
 
 	freshProvider.models = models;
-	// Endpoint syncs never shrink ownedIds: an id this sync can't see anymore is
-	// still one it owns, so a later deletion/undelete cycle stays coherent.
-	if (addedIds.length > 0) freshManaged.ownedIds = [...new Set([...freshManaged.ownedIds, ...addedIds])];
+	// The endpoint is now the source of truth for what this mirror owns: exactly
+	// the ids it lists minus what the user suppressed. Ids that vanish keep
+	// nothing behind, so a later listing of the same id adds it back.
+	freshManaged.ownedIds = [...new Set([...probedIds, ...addedIds])].filter((id) => !suppressed.has(id));
 	// Config first, then state: a failed config write must not leave the state
 	// claiming ids the store never received.
-	if (result.added > 0 || result.updated > 0) saveModelsConfig(freshConfig);
+	if (result.added > 0 || result.updated > 0 || result.removed > 0) saveModelsConfig(freshConfig);
 	const freshState = loadSyncState();
 	freshState.autoUpdate ||= {};
 	freshState.autoUpdate[providerId] = freshManaged;
